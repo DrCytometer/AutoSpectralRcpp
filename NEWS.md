@@ -7,6 +7,11 @@ AutoSpectral 2.0.0 `"noise"` pipeline, called by `AutoSpectral::unmix.per.cell.a
 use.rcpp = TRUE )`. The joint L2 or positivity-weighted AF choice, the clamped
 or noise-aware AF abundance and the AF removal, in one OpenMP loop over
 events; equal to the R code to rounding.
+- `unmix.m2pg.fast()`: compiled penalised GLS rounds of M2pg for
+`AutoSpectral::unmix.m2pg( use.rcpp = TRUE )`: noise-model weights, the
+positivity ridge removed from each reported fluorophore, the AF solved or
+fixed, and shape terms integrated out (Woodbury); equal to the R code to
+rounding.
 
 
 # AutoSpectralRcpp 1.3.6 (2026-11-26)
