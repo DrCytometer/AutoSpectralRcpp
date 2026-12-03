@@ -354,6 +354,37 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// unmix_per_cell_af_cpp
+Rcpp::List unmix_per_cell_af_cpp(const arma::mat& raw_data, const arma::mat& spectra, const arma::mat& af_spectra, const arma::mat& unmixing_matrix, const arma::mat& v_library, const arma::mat& r_library, const arma::vec& r_dots, const arma::vec& k_denom, const arma::vec& fluor_weights, const arma::vec& c_fluor, bool positivity, const arma::mat& null_var, const arma::mat& spread, int mean_row, bool posterior, const arma::vec& sigma0_sq, const arma::vec& noise_g, const arma::vec& noise_c, const arma::vec& prior, const arma::vec& log_ssc, int n_threads);
+RcppExport SEXP _AutoSpectralRcpp_unmix_per_cell_af_cpp(SEXP raw_dataSEXP, SEXP spectraSEXP, SEXP af_spectraSEXP, SEXP unmixing_matrixSEXP, SEXP v_librarySEXP, SEXP r_librarySEXP, SEXP r_dotsSEXP, SEXP k_denomSEXP, SEXP fluor_weightsSEXP, SEXP c_fluorSEXP, SEXP positivitySEXP, SEXP null_varSEXP, SEXP spreadSEXP, SEXP mean_rowSEXP, SEXP posteriorSEXP, SEXP sigma0_sqSEXP, SEXP noise_gSEXP, SEXP noise_cSEXP, SEXP priorSEXP, SEXP log_sscSEXP, SEXP n_threadsSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const arma::mat& >::type raw_data(raw_dataSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type spectra(spectraSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type af_spectra(af_spectraSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type unmixing_matrix(unmixing_matrixSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type v_library(v_librarySEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type r_library(r_librarySEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type r_dots(r_dotsSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type k_denom(k_denomSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type fluor_weights(fluor_weightsSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type c_fluor(c_fluorSEXP);
+    Rcpp::traits::input_parameter< bool >::type positivity(positivitySEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type null_var(null_varSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type spread(spreadSEXP);
+    Rcpp::traits::input_parameter< int >::type mean_row(mean_rowSEXP);
+    Rcpp::traits::input_parameter< bool >::type posterior(posteriorSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type sigma0_sq(sigma0_sqSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type noise_g(noise_gSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type noise_c(noise_cSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type prior(priorSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type log_ssc(log_sscSEXP);
+    Rcpp::traits::input_parameter< int >::type n_threads(n_threadsSEXP);
+    rcpp_result_gen = Rcpp::wrap(unmix_per_cell_af_cpp(raw_data, spectra, af_spectra, unmixing_matrix, v_library, r_library, r_dots, k_denom, fluor_weights, c_fluor, positivity, null_var, spread, mean_row, posterior, sigma0_sq, noise_g, noise_c, prior, log_ssc, n_threads));
+    return rcpp_result_gen;
+END_RCPP
+}
 
 static const R_CallMethodDef CallEntries[] = {
     {"_AutoSpectralRcpp_assign_af_fluor", (DL_FUNC) &_AutoSpectralRcpp_assign_af_fluor, 4},
@@ -376,6 +407,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"_AutoSpectralRcpp_unmix_af_residuals", (DL_FUNC) &_AutoSpectralRcpp_unmix_af_residuals, 4},
     {"_AutoSpectralRcpp_unmix_autospectral_joint_cpp", (DL_FUNC) &_AutoSpectralRcpp_unmix_autospectral_joint_cpp, 17},
     {"_AutoSpectralRcpp_unmix_autospectral_pipeline_cpp", (DL_FUNC) &_AutoSpectralRcpp_unmix_autospectral_pipeline_cpp, 13},
+    {"_AutoSpectralRcpp_unmix_per_cell_af_cpp", (DL_FUNC) &_AutoSpectralRcpp_unmix_per_cell_af_cpp, 21},
     {NULL, NULL, 0}
 };
 

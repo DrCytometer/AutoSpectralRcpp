@@ -1,3 +1,14 @@
+# AutoSpectralRcpp 2.0.0 (in development)
+
+## New features
+
+- `unmix.per.cell.af.fast()`: compiled per-cell AF unmixing for the
+AutoSpectral 2.0.0 `"noise"` pipeline, called by `AutoSpectral::unmix.per.cell.af(
+use.rcpp = TRUE )`. The joint L2 or positivity-weighted AF choice, the clamped
+or noise-aware AF abundance and the AF removal, in one OpenMP loop over
+events; equal to the R code to rounding.
+
+
 # AutoSpectralRcpp 1.3.6 (2026-11-26)
 
 ## Bug fixes
