@@ -11,6 +11,31 @@ Rcpp::Rostream<true>&  Rcpp::Rcout = Rcpp::Rcpp_cout_get();
 Rcpp::Rostream<false>& Rcpp::Rcerr = Rcpp::Rcpp_cerr_get();
 #endif
 
+// af_bend_fluorophores_cpp
+arma::mat af_bend_fluorophores_cpp(const arma::mat& leftover, const arma::mat& u_in, const arma::mat& mu_in, const arma::mat& t2_in, const arma::mat& spectra, const arma::mat& unmixing_matrix, const arma::mat& shapes, const arma::vec& sigma0_sq, const arma::vec& noise_g, const arma::vec& noise_c, const arma::mat& spread, double robust_z, int robust_passes, double offset_sd, int n_threads);
+RcppExport SEXP _AutoSpectralRcpp_af_bend_fluorophores_cpp(SEXP leftoverSEXP, SEXP u_inSEXP, SEXP mu_inSEXP, SEXP t2_inSEXP, SEXP spectraSEXP, SEXP unmixing_matrixSEXP, SEXP shapesSEXP, SEXP sigma0_sqSEXP, SEXP noise_gSEXP, SEXP noise_cSEXP, SEXP spreadSEXP, SEXP robust_zSEXP, SEXP robust_passesSEXP, SEXP offset_sdSEXP, SEXP n_threadsSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const arma::mat& >::type leftover(leftoverSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type u_in(u_inSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type mu_in(mu_inSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type t2_in(t2_inSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type spectra(spectraSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type unmixing_matrix(unmixing_matrixSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type shapes(shapesSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type sigma0_sq(sigma0_sqSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type noise_g(noise_gSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type noise_c(noise_cSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type spread(spreadSEXP);
+    Rcpp::traits::input_parameter< double >::type robust_z(robust_zSEXP);
+    Rcpp::traits::input_parameter< int >::type robust_passes(robust_passesSEXP);
+    Rcpp::traits::input_parameter< double >::type offset_sd(offset_sdSEXP);
+    Rcpp::traits::input_parameter< int >::type n_threads(n_threadsSEXP);
+    rcpp_result_gen = Rcpp::wrap(af_bend_fluorophores_cpp(leftover, u_in, mu_in, t2_in, spectra, unmixing_matrix, shapes, sigma0_sq, noise_g, noise_c, spread, robust_z, robust_passes, offset_sd, n_threads));
+    return rcpp_result_gen;
+END_RCPP
+}
 // assign_af_fluor
 Rcpp::IntegerVector assign_af_fluor(const arma::mat& raw_data, const arma::mat& spectra, const arma::mat& af_spectra, int n_threads);
 RcppExport SEXP _AutoSpectralRcpp_assign_af_fluor(SEXP raw_dataSEXP, SEXP spectraSEXP, SEXP af_spectraSEXP, SEXP n_threadsSEXP) {
@@ -414,6 +439,7 @@ END_RCPP
 }
 
 static const R_CallMethodDef CallEntries[] = {
+    {"_AutoSpectralRcpp_af_bend_fluorophores_cpp", (DL_FUNC) &_AutoSpectralRcpp_af_bend_fluorophores_cpp, 15},
     {"_AutoSpectralRcpp_assign_af_fluor", (DL_FUNC) &_AutoSpectralRcpp_assign_af_fluor, 4},
     {"_AutoSpectralRcpp_assign_af_joint_cov_cpp", (DL_FUNC) &_AutoSpectralRcpp_assign_af_joint_cov_cpp, 4},
     {"_AutoSpectralRcpp_assign_af_joint_cov_l2_cpp", (DL_FUNC) &_AutoSpectralRcpp_assign_af_joint_cov_l2_cpp, 4},

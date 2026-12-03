@@ -12,6 +12,9 @@ events; equal to the R code to rounding.
 positivity ridge removed from each reported fluorophore, the AF solved or
 fixed, and shape terms integrated out (Woodbury); equal to the R code to
 rounding.
+- `af.bend.fluorophores.fast()`: compiled AF shape bend of per-cell AF for
+`AutoSpectral::unmix.per.cell.af( use.rcpp = TRUE )` with a bend from
+`AutoSpectral::set.model.af.bend()`; equal to the R code to rounding.
 
 
 # AutoSpectralRcpp 1.3.6 (2026-11-26)
