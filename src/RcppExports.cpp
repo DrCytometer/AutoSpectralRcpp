@@ -406,6 +406,25 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// kernel_blas_cpp
+std::string kernel_blas_cpp();
+RcppExport SEXP _AutoSpectralRcpp_kernel_blas_cpp() {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    rcpp_result_gen = Rcpp::wrap(kernel_blas_cpp());
+    return rcpp_result_gen;
+END_RCPP
+}
+// blas_single_thread_cpp
+void blas_single_thread_cpp();
+RcppExport SEXP _AutoSpectralRcpp_blas_single_thread_cpp() {
+BEGIN_RCPP
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    blas_single_thread_cpp();
+    return R_NilValue;
+END_RCPP
+}
 // unmix_per_cell_af_cpp
 Rcpp::List unmix_per_cell_af_cpp(const arma::mat& raw_data, const arma::mat& spectra, const arma::mat& af_spectra, const arma::mat& unmixing_matrix, const arma::mat& v_library, const arma::mat& r_library, const arma::vec& r_dots, const arma::vec& k_denom, const arma::vec& fluor_weights, const arma::vec& c_fluor, bool positivity, const arma::mat& null_var, const arma::mat& spread, int mean_row, bool posterior, const arma::vec& sigma0_sq, const arma::vec& noise_g, const arma::vec& noise_c, const arma::vec& prior, const arma::vec& log_ssc, int n_threads);
 RcppExport SEXP _AutoSpectralRcpp_unmix_per_cell_af_cpp(SEXP raw_dataSEXP, SEXP spectraSEXP, SEXP af_spectraSEXP, SEXP unmixing_matrixSEXP, SEXP v_librarySEXP, SEXP r_librarySEXP, SEXP r_dotsSEXP, SEXP k_denomSEXP, SEXP fluor_weightsSEXP, SEXP c_fluorSEXP, SEXP positivitySEXP, SEXP null_varSEXP, SEXP spreadSEXP, SEXP mean_rowSEXP, SEXP posteriorSEXP, SEXP sigma0_sqSEXP, SEXP noise_gSEXP, SEXP noise_cSEXP, SEXP priorSEXP, SEXP log_sscSEXP, SEXP n_threadsSEXP) {
@@ -461,6 +480,8 @@ static const R_CallMethodDef CallEntries[] = {
     {"_AutoSpectralRcpp_unmix_autospectral_joint_cpp", (DL_FUNC) &_AutoSpectralRcpp_unmix_autospectral_joint_cpp, 17},
     {"_AutoSpectralRcpp_unmix_autospectral_pipeline_cpp", (DL_FUNC) &_AutoSpectralRcpp_unmix_autospectral_pipeline_cpp, 13},
     {"_AutoSpectralRcpp_unmix_m2pg_cpp", (DL_FUNC) &_AutoSpectralRcpp_unmix_m2pg_cpp, 17},
+    {"_AutoSpectralRcpp_kernel_blas_cpp", (DL_FUNC) &_AutoSpectralRcpp_kernel_blas_cpp, 0},
+    {"_AutoSpectralRcpp_blas_single_thread_cpp", (DL_FUNC) &_AutoSpectralRcpp_blas_single_thread_cpp, 0},
     {"_AutoSpectralRcpp_unmix_per_cell_af_cpp", (DL_FUNC) &_AutoSpectralRcpp_unmix_per_cell_af_cpp, 21},
     {NULL, NULL, 0}
 };

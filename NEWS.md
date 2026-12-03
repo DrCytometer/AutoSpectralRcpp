@@ -15,6 +15,22 @@ rounding.
 - `af.bend.fluorophores.fast()`: compiled AF shape bend of per-cell AF for
 `AutoSpectral::unmix.per.cell.af( use.rcpp = TRUE )` with a bend from
 `AutoSpectral::set.model.af.bend()`; equal to the R code to rounding.
+- `unmix.m2pg.fast()` and `af.bend.fluorophores.fast()` work on blocks of 128
+events: the products every event needs (the fitted signal, S W S' through the
+packed outer products of the spectra, S W y, and for the bend S W E', E W E'
+and E W d) are one matrix product per block, and the bend finishes early an
+event whose robust reweighting leaves its weights unchanged. Same results to
+rounding.
+- The compiled code uses a fast BLAS when one is found at install: Apple's
+Accelerate framework on macOS (`configure` checks that a test program using it
+compiles and runs) and the static OpenBLAS shipped with Rtools on Windows,
+linked into the package's own library. It is linked before R's BLAS and LAPACK,
+so it serves the blocked kernels and every Armadillo matrix operation in the
+package, the 1.9.x pipelines included; R's own matrix operations keep R's BLAS.
+OpenBLAS runs each call on the calling thread (set when the package loads),
+since the kernels run cells in parallel with OpenMP. `kernel.blas()` reports
+which BLAS is in use; install with `AUTOSPECTRALRCPP_R_BLAS=1` to use R's BLAS
+instead.
 
 
 # AutoSpectralRcpp 1.3.6 (2026-11-26)

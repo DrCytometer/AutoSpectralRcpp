@@ -359,6 +359,14 @@ unmix_m2pg_cpp <- function(raw_data, spectra, x_start, alpha_start, af_idx, af_s
     .Call(`_AutoSpectralRcpp_unmix_m2pg_cpp`, raw_data, spectra, x_start, alpha_start, af_idx, af_spectra, sigma0_sq, noise_g, noise_c, tau2, prior_lambda, ceiling, fixed_af, n_iter, shapes, shape_var, n_threads)
 }
 
+kernel_blas_cpp <- function() {
+    .Call(`_AutoSpectralRcpp_kernel_blas_cpp`)
+}
+
+blas_single_thread_cpp <- function() {
+    invisible(.Call(`_AutoSpectralRcpp_blas_single_thread_cpp`))
+}
+
 unmix_per_cell_af_cpp <- function(raw_data, spectra, af_spectra, unmixing_matrix, v_library, r_library, r_dots, k_denom, fluor_weights, c_fluor, positivity, null_var, spread, mean_row, posterior, sigma0_sq, noise_g, noise_c, prior, log_ssc, n_threads = 1L) {
     .Call(`_AutoSpectralRcpp_unmix_per_cell_af_cpp`, raw_data, spectra, af_spectra, unmixing_matrix, v_library, r_library, r_dots, k_denom, fluor_weights, c_fluor, positivity, null_var, spread, mean_row, posterior, sigma0_sq, noise_g, noise_c, prior, log_ssc, n_threads)
 }
