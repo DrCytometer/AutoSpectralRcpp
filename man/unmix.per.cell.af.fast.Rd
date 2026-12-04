@@ -9,7 +9,8 @@ unmix.per.cell.af.fast(
   af.library,
   posterior = NULL,
   log.ssc = NULL,
-  threads = 1L
+  threads = 1L,
+  return.variance = FALSE
 )
 }
 \arguments{
@@ -32,10 +33,17 @@ detectors), \code{U} (OLS unmixing matrix), \code{v} (fluorophores x variants),
 prior's median for every event.}
 
 \item{threads}{Integer, OpenMP threads. Default \code{1}.}
+
+\item{return.variance}{Logical, with the positivity score (an envelope in
+\code{af.library}) also return \code{null.var}: per event and fluorophore, the
+variance of the negative at the mean AF (the envelope at the mean-row AF
+abundance plus the spread at the mean-row position), which M2pg uses for
+its positivity ridge. Default \code{FALSE}.}
 }
 \value{
 A list: \code{fluorophores} (events x fluorophores), \code{af} and
-\code{af.index} (1-based row of the AF profile).
+\code{af.index} (1-based row of the AF profile), and \code{null.var} (events x
+fluorophores) when \code{return.variance} applies.
 }
 \description{
 Compiled counterpart of the per-cell AF step of AutoSpectral's \code{"noise"}

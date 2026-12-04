@@ -41,6 +41,8 @@
 #' @param shape.var Optional numeric matrix, events x shapes, the prior
 #'   variance of each shape term.
 #' @param threads Integer, OpenMP threads. Default `1`.
+#' @param lanes Integer, events solved together in the per-event solves: 8
+#'   (default) or 4, or 0 for one event at a time. Same results to rounding.
 #'
 #' @return A list: `x` (events x fluorophores) and `alpha`.
 #'
@@ -48,7 +50,7 @@
 
 unmix.m2pg.fast <- function( raw.data, spectra, x.start, alpha, af.index, af.spectra, noise, tau2,
                              prior.lambda, ceiling, fixed.af, n.iter = 2L, shapes = NULL,
-                             shape.var = NULL, threads = 1L ) {
+                             shape.var = NULL, threads = 1L, lanes = 8L ) {
   dbl <- function( m ) { m <- unname( as.matrix( m ) ); storage.mode( m ) <- "double"; m }
   empty <- matrix( 0, 0, 0 )
   has.af <- !is.null( af.spectra ) && !is.null( af.index )
@@ -66,7 +68,8 @@ unmix.m2pg.fast <- function( raw.data, spectra, x.start, alpha, af.index, af.spe
     as.numeric( prior.lambda ), as.numeric( ceiling ), isTRUE( fixed.af ), as.integer( n.iter ),
     if ( is.null( shapes ) ) empty else dbl( shapes ),
     if ( is.null( shapes ) ) empty else dbl( shape.var ),
-    n_threads = as.integer( max( threads, 1L ) )
+    n_threads = as.integer( max( threads, 1L ) ),
+    lanes = as.integer( lanes )
   )
   res$alpha <- as.vector( res$alpha )
   res

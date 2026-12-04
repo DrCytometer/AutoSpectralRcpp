@@ -2,6 +2,49 @@
 
 ## New features
 
+- Joint pipeline (`unmix.autospectral.rcpp( pipeline = "joint" )`), same
+results to rounding:
+  - a candidate variant swap is solved from the cell's inverse normal matrix
+  by the rank-2 Woodbury identity (O(F^2)) instead of a new Cholesky solve,
+  and an accepted swap updates that inverse the same way;
+  - variant banks that cannot pass the residual gate are skipped (exact
+  Cauchy-Schwarz bound; without cell weighting);
+  - candidates are ranked without `pow()` or square roots;
+  - the first-pass AF choice works on blocks of 128 cells, one matrix product
+  per projection.
+  About 2.3 times faster with variants and 2 times faster with AF only (one
+  thread, synthetic 31-colour panel); 1.4 times with `cell.weight = TRUE`.
+- `writeFCS()` writes the data offsets in full: a data segment ending on a round
+byte count (such as 120000000) was written as `1.2e+08` and the write stopped
+with "FCS header is 59 bytes".
+- `fcs.append.data()`: appends events (as float32) and optionally the footer
+to an FCS file whose header is already written, so that
+`AutoSpectral::unmix.fcs()` can write a file one chunk at a time.
+- `unmix.per.cell.af.fast()` and `unmix.m2pg.fast()` read each block of events
+straight from R's column-major matrices and M2pg returns its result in R's
+layout: no transposed copies of the events, start, ridge or shape variances
+(about 20% less peak memory), the same results bit for bit.
+- `unmix.m2pg.fast()` solves 8 events at once (`lanes`; 4, or 0 for one at a
+time): their normal matrices are stored interleaved, so every step of the
+Cholesky, the triangular solves and the inverse diagonal is one vector
+operation over the events, as in Honeychrome's M2pg kernel. Shape terms (the
+AF shape bend, variant terms) change only the packed lower triangle of
+S W S', as La rank-one updates from one forward solve. Same results to
+rounding; about 2 times faster on one thread, 2.4 times with variant terms.
+- `knn.fast()`: exact k nearest neighbours by brute force, with the dot
+products as matrix products on tiles of rows; the same neighbours as
+`FNN::get.knnx()`, about 20 times faster on spectra. Used by
+`AutoSpectral::get.af.spectra()` for its refinement.
+- `som_train_batch_cpp()` finds each event's nearest code from one matrix
+product per block of 128 events for Euclidean and cosine distance; the same
+codes, 7 to 9 times faster.
+- `unmix.per.cell.af.fast()` works on blocks of 128 events (one matrix product
+each for the OLS unmix, the AF numerators, the fitted signal, the spread term
+and the fluorophore cross-terms), reuses the AF numerators for the residual
+cross-terms (each AF residual direction is orthogonal to the spectra), and
+ranks the positivity-weighted score without logs. The same AF choices and
+values to rounding. `return.variance = TRUE` also returns the variance of the
+negative at the mean AF, which M2pg needs.
 - `unmix.per.cell.af.fast()`: compiled per-cell AF unmixing for the
 AutoSpectral 2.0.0 `"noise"` pipeline, called by `AutoSpectral::unmix.per.cell.af(
 use.rcpp = TRUE )`. The joint L2 or positivity-weighted AF choice, the clamped

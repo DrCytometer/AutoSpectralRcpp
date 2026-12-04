@@ -19,7 +19,8 @@ unmix.m2pg.fast(
   n.iter = 2L,
   shapes = NULL,
   shape.var = NULL,
-  threads = 1L
+  threads = 1L,
+  lanes = 8L
 )
 }
 \arguments{
@@ -57,6 +58,9 @@ fluorophores.}
 variance of each shape term.}
 
 \item{threads}{Integer, OpenMP threads. Default \code{1}.}
+
+\item{lanes}{Integer, events solved together in the per-event solves: 8
+(default) or 4, or 0 for one event at a time. Same results to rounding.}
 }
 \value{
 A list: \code{x} (events x fluorophores) and \code{alpha}.

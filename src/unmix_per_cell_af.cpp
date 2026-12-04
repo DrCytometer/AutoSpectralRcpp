@@ -1,10 +1,14 @@
 #include <RcppArmadillo.h>
 #include <Rmath.h>
 #include <cmath>
+#include <algorithm>
 #include <limits>
+#include <vector>
 #ifdef _OPENMP
 #include <omp.h>
 #endif
+
+#include "blas_gemm.h"
 
 // [[Rcpp::depends(RcppArmadillo)]]
 // [[Rcpp::plugins(openmp)]]
@@ -30,17 +34,29 @@ using namespace arma;
 //   where every fluorophore's weight w_f is multiplied by (1 - p_f),
 //   p_f = erf(max(x_f, 0) / sqrt(2 var_f)), x = u - k_m v_m (mean AF row m
 //   removed), var_f = c0 + c1 k_m + c2 k_m^2 + sum_a SS[a, f] max(x_a, 0);
-//   the first variant within 1e-9 of the minimum wins.
+//   the first variant within 1e-9 of the minimum wins (compared as the
+//   product (e_fluor + 1e-12)(e_res + 1e-12) against the minimum times
+//   exp(1e-9), the same order without the logs).
 // The AF abundance is either the clamped reading max(y . r_b / D_b, 0) or the
 // posterior mean of the unclamped reading under the sample's two-component
 // normal prior truncated at 0, with the reading's sampling variance from the
 // noise model times the choice shrinkage. The fluorophores are u - k v_b.
+//
+// Events are processed in blocks of 128: u, the AF numerators y . r_j, the
+// fitted signal S' max(u, 0), the spread term and the fluorophore cross-terms
+// are one matrix product each per block (blas_gemm.h), and the per-event work
+// is the scoring. Each r_j is orthogonal to every fluorophore spectrum (U is
+// the unweighted OLS unmix), so resid . r_j equals y . r_j and is not computed
+// again. With return_variance (positivity score only), the variance var_f of
+// every event is returned too: the variance of the negative at the mean AF,
+// which M2pg uses for its positivity ridge.
 
 namespace {
 
 const double kTiny     = 1e-300;
 const double kVarFloor = 1e-24;
 const double kLog2Pi   = std::log(2.0 * M_PI);
+const int    kBlock    = 128;
 
 // Mean of one prior component's posterior truncated at 0, and its log mass
 // (prior weight x likelihood of k_hat x posterior mass above 0).
@@ -84,7 +100,8 @@ Rcpp::List unmix_per_cell_af_cpp(const arma::mat& raw_data,
                                  const arma::vec& noise_c,
                                  const arma::vec& prior,
                                  const arma::vec& log_ssc,
-                                 int n_threads = 1) {
+                                 int n_threads = 1,
+                                 bool return_variance = false) {
 
   const int n_cells    = raw_data.n_rows;
   const int n_channels = raw_data.n_cols;
@@ -137,159 +154,195 @@ Rcpp::List unmix_per_cell_af_cpp(const arma::mat& raw_data,
     }
   }
 
-  const mat Y_t  = raw_data.t();          // channels x cells
   const mat S_t  = spectra.t();           // channels x fluors
   const mat AF_t = af_spectra.t();        // channels x variants
   const mat v_sq = square(v_library);     // fluors x variants
 
+  // Row-major right operands of the block products: column-major matrices
+  // whose memory is the row-major operand.
+  const mat R_rm   = r_library.t();       // row-major channels x variants
+  const mat V_rm   = v_library.t();       // row-major fluors x variants
+  const mat Vsq_rm = v_sq.t();            // row-major fluors x variants
+  const mat SP_rm  = has_spread ? mat(spread.t()) : mat();  // row-major spread(a, f)
+  // unmixing_matrix (fluors x channels) is the row-major channels x fluors
+  // operand; S_t (channels x fluors) the row-major fluors x channels one.
+
+  const bool out_var = return_variance && positivity;
   mat fluor_out(n_cells, n_fluors);
   vec af_out(n_cells);
+  mat var_out(out_var ? n_cells : 0, out_var ? n_fluors : 0);
   Rcpp::IntegerVector idx_out(n_cells);
   double* f_ptr = fluor_out.memptr();
   double* a_ptr = af_out.memptr();
+  double* vo_ptr = var_out.memptr();
   int* i_ptr = idx_out.begin();
 
+  const double tol = std::exp(1e-9);
+  const int nf = n_fluors, nc = n_channels;
+  const int n_blocks = (n_cells + kBlock - 1) / kBlock;
+
+  as_blas_single_thread();
 #ifdef _OPENMP
   omp_set_num_threads(std::max(n_threads, 1));
 #endif
 
 #pragma omp parallel
 {
-  vec u(n_fluors), u_pos(n_fluors), wt(n_fluors), xpos(n_fluors), var(n_fluors);
-  vec resid(n_channels), signal(n_channels);
-  vec num(n_af), kk(n_af), score(n_af);
+  std::vector<double> U((size_t)kBlock * nf), UP((size_t)kBlock * nf), FIT((size_t)kBlock * nc),
+      NUM((size_t)kBlock * n_af), VAR((size_t)kBlock * nf), XP((size_t)kBlock * nf),
+      WT((size_t)kBlock * nf), WU((size_t)kBlock * nf), CF((size_t)kBlock * n_af),
+      CV((size_t)kBlock * n_af), base_res(kBlock), base_fl(kBlock), YB((size_t)kBlock * nc);
+  vec kk(n_af), score(n_af);
 
-#pragma omp for schedule(static)
-  for (int i = 0; i < n_cells; ++i) {
-    const double* y = Y_t.colptr(i);
-
-    for (int f = 0; f < n_fluors; ++f) {
-      double s = 0.0;
-      for (int c = 0; c < n_channels; ++c) s += unmixing_matrix(f, c) * y[c];
-      u[f] = s;
-      u_pos[f] = s > 0.0 ? s : 0.0;
+#pragma omp for schedule(dynamic, 1)
+  for (int b = 0; b < n_blocks; ++b) {
+    const int i0 = b * kBlock;
+    const int bn = std::min(kBlock, n_cells - i0);
+    for (int c = 0; c < nc; ++c) {
+      const double* col = raw_data.colptr(c) + i0;
+      for (int r = 0; r < bn; ++r) YB[(size_t)r * nc + c] = col[r];
     }
-    double base_res = 1e-6;
-    for (int c = 0; c < n_channels; ++c) {
-      double p = 0.0;
-      const double* s_row = S_t.memptr() + c;
-      for (int f = 0; f < n_fluors; ++f) p += s_row[(size_t)f * n_channels] * u_pos[f];
-      resid[c] = y[c] - p;
-      base_res += resid[c] * resid[c];
+    const double* Yb = YB.data();
+
+    as_gemm_rm(bn, nf, nc, Yb, nc, unmixing_matrix.memptr(), nf, U.data(), nf, 0.0);
+    as_gemm_rm(bn, n_af, nc, Yb, nc, R_rm.memptr(), n_af, NUM.data(), n_af, 0.0);
+    for (size_t t = 0; t < (size_t)bn * nf; ++t) UP[t] = U[t] > 0.0 ? U[t] : 0.0;
+    as_gemm_rm(bn, nc, nf, UP.data(), nf, S_t.memptr(), nc, FIT.data(), nc, 0.0);
+    for (int r = 0; r < bn; ++r) {
+      const double* y = Yb + (size_t)r * nc;
+      const double* fit = &FIT[(size_t)r * nc];
+      double s = 1e-6;
+      for (int c = 0; c < nc; ++c) {
+        const double e = y[c] - fit[c];
+        s += e * e;
+      }
+      base_res[r] = s;
     }
 
-    for (int j = 0; j < n_af; ++j) {
-      const double* r = r_library.colptr(j);
-      double nm = 0.0;
-      for (int c = 0; c < n_channels; ++c) nm += y[c] * r[c];
-      num[j] = nm;
-      kk[j] = std::max(nm / k_denom[j], 0.0);
-    }
-
-    int best = 0;
     if (positivity) {
-      double k_m = kk[m];
       const double* v_m = v_library.colptr(m);
-      for (int f = 0; f < n_fluors; ++f) {
-        xpos[f] = u[f] - k_m * v_m[f];
-        var[f] = null_var(0, f) + k_m * (null_var(1, f) + k_m * null_var(2, f));
-      }
-      if (has_spread) {
-        for (int a = 0; a < n_fluors; ++a) {
-          double xa = xpos[a];
-          if (xa <= 0.0) continue;
-          for (int f = 0; f < n_fluors; ++f) var[f] += xa * spread(a, f);
+      for (int r = 0; r < bn; ++r) {
+        const double k_m = std::max(NUM[(size_t)r * n_af + m] / k_denom[m], 0.0);
+        const double* u = &U[(size_t)r * nf];
+        for (int f = 0; f < nf; ++f) {
+          const double x = u[f] - k_m * v_m[f];
+          XP[(size_t)r * nf + f] = x > 0.0 ? x : 0.0;
+          VAR[(size_t)r * nf + f] = null_var(0, f) + k_m * (null_var(1, f) + k_m * null_var(2, f));
         }
       }
-      double base_fl = 1e-6;
-      for (int f = 0; f < n_fluors; ++f) {
-        double z = -std::max(xpos[f], 0.0) / std::sqrt(std::max(var[f], kVarFloor));
-        wt[f] = 2.0 * R::pnorm(z, 0.0, 1.0, 1, 0) * fluor_weights[f];
-        base_fl += wt[f] * u[f] * u[f];
-      }
-      double min_score = std::numeric_limits<double>::infinity();
-      for (int j = 0; j < n_af; ++j) {
-        const double* v = v_library.colptr(j);
-        const double* vs = v_sq.colptr(j);
-        const double* r = r_library.colptr(j);
-        double cross_fl = 0.0, curv_fl = 0.0, cross_res = 0.0;
-        for (int f = 0; f < n_fluors; ++f) {
-          cross_fl += wt[f] * u[f] * v[f];
-          curv_fl  += wt[f] * vs[f];
+      if (has_spread) as_gemm_rm(bn, nf, nf, XP.data(), nf, SP_rm.memptr(), nf, VAR.data(), nf, 1.0);
+      for (int r = 0; r < bn; ++r) {
+        const double* u = &U[(size_t)r * nf];
+        double s = 1e-6;
+        for (int f = 0; f < nf; ++f) {
+          const size_t t = (size_t)r * nf + f;
+          const double w = std::erfc(XP[t] / std::sqrt(2.0 * std::max(VAR[t], kVarFloor))) * fluor_weights[f];
+          WT[t] = w;
+          WU[t] = w * u[f];
+          s += w * u[f] * u[f];
         }
-        for (int c = 0; c < n_channels; ++c) cross_res += resid[c] * r[c];
-        double k = kk[j];
-        double e_fl  = std::max(-2.0 * k * cross_fl + k * k * curv_fl + base_fl, 0.0) / base_fl;
-        double e_res = std::max(-2.0 * k * cross_res + k * k * r_dots[j] + base_res, 0.0) / base_res;
-        score[j] = std::log(e_fl + 1e-12) + std::log(e_res + 1e-12);
-        if (score[j] < min_score) min_score = score[j];
+        base_fl[r] = s;
       }
-      for (int j = 0; j < n_af; ++j) {
-        if (score[j] <= min_score + 1e-9) { best = j; break; }
+      as_gemm_rm(bn, n_af, nf, WU.data(), nf, V_rm.memptr(), n_af, CF.data(), n_af, 0.0);
+      as_gemm_rm(bn, n_af, nf, WT.data(), nf, Vsq_rm.memptr(), n_af, CV.data(), n_af, 0.0);
+      if (out_var) {
+        for (int r = 0; r < bn; ++r)
+          for (int f = 0; f < nf; ++f) vo_ptr[(size_t)f * n_cells + i0 + r] = VAR[(size_t)r * nf + f];
       }
     } else {
-      double base_fl = 1e-6;
-      for (int f = 0; f < n_fluors; ++f) base_fl += u[f] * u[f] * fluor_weights[f];
-      double min_score = std::numeric_limits<double>::infinity();
-      for (int j = 0; j < n_af; ++j) {
-        const double* v = v_library.colptr(j);
-        const double* r = r_library.colptr(j);
-        double cross_fl = 0.0, cross_res = 0.0;
-        for (int f = 0; f < n_fluors; ++f) cross_fl += u[f] * fluor_weights[f] * v[f];
-        for (int c = 0; c < n_channels; ++c) cross_res += resid[c] * r[c];
-        double k = kk[j];
-        double e_fl  = std::max(-2.0 * k * cross_fl + k * k * c_fluor[j] + base_fl, 0.0) / base_fl;
-        double e_res = std::max(-2.0 * k * cross_res + k * k * r_dots[j] + base_res, 0.0) / base_res;
-        double sc = e_fl * e_res;
-        if (sc < min_score) { min_score = sc; best = j; }
+      for (int r = 0; r < bn; ++r) {
+        const double* u = &U[(size_t)r * nf];
+        double s = 1e-6;
+        for (int f = 0; f < nf; ++f) {
+          WU[(size_t)r * nf + f] = u[f] * fluor_weights[f];
+          s += u[f] * u[f] * fluor_weights[f];
+        }
+        base_fl[r] = s;
       }
+      as_gemm_rm(bn, n_af, nf, WU.data(), nf, V_rm.memptr(), n_af, CF.data(), n_af, 0.0);
     }
 
-    double k_raw = num[best] / k_denom[best];
-    double k_out;
-    if (!posterior) {
-      k_out = std::max(k_raw, 0.0);
-    } else {
-      double total;
-      if (!use_c) {
-        total = var_a[best];
-        const double* w_col = var_W.colptr(best);
-        for (int f = 0; f < n_fluors; ++f) total += u_pos[f] * w_col[f];
+    for (int r = 0; r < bn; ++r) {
+      const int i = i0 + r;
+      const double* u = &U[(size_t)r * nf];
+      const double* u_pos = &UP[(size_t)r * nf];
+      const double* num = &NUM[(size_t)r * n_af];
+      const double* cf = &CF[(size_t)r * n_af];
+      const double br = base_res[r], bf = base_fl[r];
+      for (int j = 0; j < n_af; ++j) kk[j] = std::max(num[j] / k_denom[j], 0.0);
+
+      int best = 0;
+      if (positivity) {
+        const double* cv = &CV[(size_t)r * n_af];
+        double min_score = std::numeric_limits<double>::infinity();
+        for (int j = 0; j < n_af; ++j) {
+          const double k = kk[j];
+          const double e_fl  = std::max(-2.0 * k * cf[j] + k * k * cv[j] + bf, 0.0) / bf;
+          const double e_res = std::max(-2.0 * k * num[j] + k * k * r_dots[j] + br, 0.0) / br;
+          score[j] = (e_fl + 1e-12) * (e_res + 1e-12);
+          if (score[j] < min_score) min_score = score[j];
+        }
+        const double limit = min_score * tol;
+        for (int j = 0; j < n_af; ++j) {
+          if (score[j] <= limit) { best = j; break; }
+        }
       } else {
-        total = 0.0;
-        const double* af_col = AF_t.colptr(best);
-        const double* r2_col = r2.colptr(best);
-        for (int c = 0; c < n_channels; ++c) {
-          double p = 0.0;
-          const double* s_row = S_t.memptr() + c;
-          for (int f = 0; f < n_fluors; ++f) p += s_row[(size_t)f * n_channels] * u_pos[f];
-          double sg = std::max(p + k_typ * af_col[c], 0.0);
-          total += (sigma0_sq[c] + sg * (noise_g[c] + noise_c[c] * sg)) * r2_col[c];
+        double min_score = std::numeric_limits<double>::infinity();
+        for (int j = 0; j < n_af; ++j) {
+          const double k = kk[j];
+          const double e_fl  = std::max(-2.0 * k * cf[j] + k * k * c_fluor[j] + bf, 0.0) / bf;
+          const double e_res = std::max(-2.0 * k * num[j] + k * k * r_dots[j] + br, 0.0) / br;
+          const double sc = e_fl * e_res;
+          if (sc < min_score) { min_score = sc; best = j; }
         }
       }
-      double s2 = std::max(total, kTiny) / (k_denom[best] * k_denom[best]) * p_shrink;
-      double lssc = has_lssc ? log_ssc[i] : p_lssc_med;
-      double m1 = p_int + p_slope * lssc;
-      double lm1, cm1, lm2, cm2;
-      posterior_component(k_raw, s2, m1, p_tau2, 1.0 - p_pib, lm1, cm1);
-      posterior_component(k_raw, s2, m1 + p_delta, p_tau2b, p_pib, lm2, cm2);
-      double top = std::max(lm1, lm2);
-      if (!std::isfinite(top)) top = 0.0;
-      double e1 = std::exp(lm1 - top), e2 = std::exp(lm2 - top);
-      double tot = e1 + e2;
-      if (tot > 0.0) k_out = (e1 * cm1 + e2 * cm2) / tot;
-      else k_out = 0.5 * (cm1 + cm2);
-    }
 
-    const double* v_b = v_library.colptr(best);
-    for (int f = 0; f < n_fluors; ++f)
-      f_ptr[(size_t)f * n_cells + i] = u[f] - k_out * v_b[f];
-    a_ptr[i] = k_out;
-    i_ptr[i] = best + 1;
+      const double k_raw = num[best] / k_denom[best];
+      double k_out;
+      if (!posterior) {
+        k_out = std::max(k_raw, 0.0);
+      } else {
+        double total;
+        if (!use_c) {
+          total = var_a[best];
+          const double* w_col = var_W.colptr(best);
+          for (int f = 0; f < nf; ++f) total += u_pos[f] * w_col[f];
+        } else {
+          total = 0.0;
+          const double* af_col = AF_t.colptr(best);
+          const double* r2_col = r2.colptr(best);
+          const double* fit = &FIT[(size_t)r * nc];
+          for (int c = 0; c < nc; ++c) {
+            const double sg = std::max(fit[c] + k_typ * af_col[c], 0.0);
+            total += (sigma0_sq[c] + sg * (noise_g[c] + noise_c[c] * sg)) * r2_col[c];
+          }
+        }
+        const double s2 = std::max(total, kTiny) / (k_denom[best] * k_denom[best]) * p_shrink;
+        const double lssc = has_lssc ? log_ssc[i] : p_lssc_med;
+        const double m1 = p_int + p_slope * lssc;
+        double lm1, cm1, lm2, cm2;
+        posterior_component(k_raw, s2, m1, p_tau2, 1.0 - p_pib, lm1, cm1);
+        posterior_component(k_raw, s2, m1 + p_delta, p_tau2b, p_pib, lm2, cm2);
+        double top = std::max(lm1, lm2);
+        if (!std::isfinite(top)) top = 0.0;
+        const double e1 = std::exp(lm1 - top), e2 = std::exp(lm2 - top);
+        const double tot = e1 + e2;
+        if (tot > 0.0) k_out = (e1 * cm1 + e2 * cm2) / tot;
+        else k_out = 0.5 * (cm1 + cm2);
+      }
+
+      const double* v_b = v_library.colptr(best);
+      for (int f = 0; f < nf; ++f)
+        f_ptr[(size_t)f * n_cells + i] = u[f] - k_out * v_b[f];
+      a_ptr[i] = k_out;
+      i_ptr[i] = best + 1;
+    }
   }
 }
 
-  return Rcpp::List::create(Rcpp::Named("fluorophores") = fluor_out,
-                            Rcpp::Named("af") = af_out,
-                            Rcpp::Named("af.index") = idx_out);
+  Rcpp::List out = Rcpp::List::create(Rcpp::Named("fluorophores") = fluor_out,
+                                      Rcpp::Named("af") = af_out,
+                                      Rcpp::Named("af.index") = idx_out);
+  if (out_var) out["null.var"] = var_out;
+  return out;
 }

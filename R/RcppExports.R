@@ -58,6 +58,10 @@ fcs_rcpp_write_data <- function(file_path, header, text_segment, data_mat, swap)
     invisible(.Call(`_AutoSpectralRcpp_fcs_rcpp_write_data`, file_path, header, text_segment, data_mat, swap))
 }
 
+fcs_rcpp_append_data <- function(file_path, data_mat, footer, swap) {
+    invisible(.Call(`_AutoSpectralRcpp_fcs_rcpp_append_data`, file_path, data_mat, footer, swap))
+}
+
 #' Filter contaminant events by cosine similarity
 #'
 #' For each event (row) in \code{event_mat}, computes cosine similarity
@@ -249,6 +253,10 @@ fix_huber_slope_rcpp <- function(x, y, k = 1.345, max_iter = 100L, tol = 1e-4, s
     .Call(`_AutoSpectralRcpp_fix_huber_slope_rcpp`, x, y, k, max_iter, tol, start)
 }
 
+knn_fast_cpp <- function(data, query, k, n_threads = 1L) {
+    .Call(`_AutoSpectralRcpp_knn_fast_cpp`, data, query, k, n_threads)
+}
+
 optimize_unmix <- function(raw_data, unmixed_init, base_spectra, pos_thresholds, fluor_names, optimize_fluors, all_fluorophores, variants, delta_list, delta_norms, k = 10L, nthreads = 1L) {
     .Call(`_AutoSpectralRcpp_optimize_unmix`, raw_data, unmixed_init, base_spectra, pos_thresholds, fluor_names, optimize_fluors, all_fluorophores, variants, delta_list, delta_norms, k, nthreads)
 }
@@ -355,8 +363,8 @@ unmix_autospectral_pipeline_cpp <- function(raw_data_in, spectra, af_spectra, fl
     .Call(`_AutoSpectralRcpp_unmix_autospectral_pipeline_cpp`, raw_data_in, spectra, af_spectra, fluor_names, optimize_fluors, pos_thresholds, variants, delta_list, delta_norms, k_opt, n_threads, optimize, use_dist0)
 }
 
-unmix_m2pg_cpp <- function(raw_data, spectra, x_start, alpha_start, af_idx, af_spectra, sigma0_sq, noise_g, noise_c, tau2, prior_lambda, ceiling, fixed_af, n_iter, shapes, shape_var, n_threads = 1L) {
-    .Call(`_AutoSpectralRcpp_unmix_m2pg_cpp`, raw_data, spectra, x_start, alpha_start, af_idx, af_spectra, sigma0_sq, noise_g, noise_c, tau2, prior_lambda, ceiling, fixed_af, n_iter, shapes, shape_var, n_threads)
+unmix_m2pg_cpp <- function(raw_data, spectra, x_start, alpha_start, af_idx, af_spectra, sigma0_sq, noise_g, noise_c, tau2, prior_lambda, ceiling, fixed_af, n_iter, shapes, shape_var, n_threads = 1L, lanes = 8L) {
+    .Call(`_AutoSpectralRcpp_unmix_m2pg_cpp`, raw_data, spectra, x_start, alpha_start, af_idx, af_spectra, sigma0_sq, noise_g, noise_c, tau2, prior_lambda, ceiling, fixed_af, n_iter, shapes, shape_var, n_threads, lanes)
 }
 
 kernel_blas_cpp <- function() {
@@ -367,7 +375,7 @@ blas_single_thread_cpp <- function() {
     invisible(.Call(`_AutoSpectralRcpp_blas_single_thread_cpp`))
 }
 
-unmix_per_cell_af_cpp <- function(raw_data, spectra, af_spectra, unmixing_matrix, v_library, r_library, r_dots, k_denom, fluor_weights, c_fluor, positivity, null_var, spread, mean_row, posterior, sigma0_sq, noise_g, noise_c, prior, log_ssc, n_threads = 1L) {
-    .Call(`_AutoSpectralRcpp_unmix_per_cell_af_cpp`, raw_data, spectra, af_spectra, unmixing_matrix, v_library, r_library, r_dots, k_denom, fluor_weights, c_fluor, positivity, null_var, spread, mean_row, posterior, sigma0_sq, noise_g, noise_c, prior, log_ssc, n_threads)
+unmix_per_cell_af_cpp <- function(raw_data, spectra, af_spectra, unmixing_matrix, v_library, r_library, r_dots, k_denom, fluor_weights, c_fluor, positivity, null_var, spread, mean_row, posterior, sigma0_sq, noise_g, noise_c, prior, log_ssc, n_threads = 1L, return_variance = FALSE) {
+    .Call(`_AutoSpectralRcpp_unmix_per_cell_af_cpp`, raw_data, spectra, af_spectra, unmixing_matrix, v_library, r_library, r_dots, k_denom, fluor_weights, c_fluor, positivity, null_var, spread, mean_row, posterior, sigma0_sq, noise_g, noise_c, prior, log_ssc, n_threads, return_variance)
 }
 

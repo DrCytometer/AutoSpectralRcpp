@@ -38,14 +38,20 @@
 #' @param log.ssc Optional numeric vector, log SSC per event. `NULL` uses the
 #'   prior's median for every event.
 #' @param threads Integer, OpenMP threads. Default `1`.
+#' @param return.variance Logical, with the positivity score (an envelope in
+#'   `af.library`) also return `null.var`: per event and fluorophore, the
+#'   variance of the negative at the mean AF (the envelope at the mean-row AF
+#'   abundance plus the spread at the mean-row position), which M2pg uses for
+#'   its positivity ridge. Default `FALSE`.
 #'
 #' @return A list: `fluorophores` (events x fluorophores), `af` and
-#'   `af.index` (1-based row of the AF profile).
+#'   `af.index` (1-based row of the AF profile), and `null.var` (events x
+#'   fluorophores) when `return.variance` applies.
 #'
 #' @export
 
 unmix.per.cell.af.fast <- function( raw.data, af.library, posterior = NULL, log.ssc = NULL,
-                                    threads = 1L ) {
+                                    threads = 1L, return.variance = FALSE ) {
   lib <- af.library
   env <- lib$envelope
   positivity <- !is.null( env )
@@ -86,9 +92,11 @@ unmix.per.cell.af.fast <- function( raw.data, af.library, posterior = NULL, log.
     as.numeric( lib$c.fluor ),
     positivity, null.var, spread, mean.row,
     use.posterior, sigma0.sq, g, cc, prior, ssc,
-    n_threads = as.integer( max( threads, 1L ) )
+    n_threads = as.integer( max( threads, 1L ) ),
+    return_variance = isTRUE( return.variance )
   )
   res$af <- as.vector( res$af )
   colnames( res$fluorophores ) <- rownames( lib$spectra )
+  if ( !is.null( res$null.var ) ) colnames( res$null.var ) <- rownames( lib$spectra )
   res
 }
