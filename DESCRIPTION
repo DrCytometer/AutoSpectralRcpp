@@ -1,7 +1,7 @@
 Package: AutoSpectralRcpp
 Type: Package
 Title: Fast Tools for Unmxing Spectral Flow Cytometry Data
-Version: 1.3.6
+Version: 2.0.0
 Authors@R: c(
     person(
       "Oliver", "Burton",
@@ -23,7 +23,7 @@ LinkingTo:
     Rcpp, 
     RcppArmadillo
 Imports:
-    AutoSpectral (>= 1.6.0),
+    AutoSpectral (>= 2.0.0),
     Rcpp
 Remotes:
     DrCytometer/AutoSpectral
