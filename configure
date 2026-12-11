@@ -9,10 +9,18 @@
 # This script never installs software. If libomp is absent on macOS, the
 # package builds without OpenMP (single-threaded C++ only). To enable OpenMP:
 #   brew install libomp
+#
+# On macOS the package's compiled code (the blocked kernels and every
+# Armadillo matrix operation) uses Apple's Accelerate framework when a test
+# program using it compiles and runs: Accelerate is linked before R's BLAS and
+# LAPACK, so the routines bind to it; R itself keeps its own BLAS. Set the
+# environment variable AUTOSPECTRALRCPP_R_BLAS=1 to use R's BLAS instead.
 
 OPENMP_CPPFLAGS=""
 OPENMP_LIBS=""
 FLIBS_LINE=""
+BLAS_CPPFLAGS=""
+BLAS_LIBS_LINE=""
 
 if [ "$(uname)" = "Darwin" ]; then
   for HOMEBREW_PREFIX in /opt/homebrew /usr/local; do
@@ -37,6 +45,31 @@ if [ "$(uname)" = "Darwin" ]; then
     fi
     echo "configure: note -- keep n_threads conservative to avoid conflict with Accelerate BLAS"
   fi
+  if [ -n "${AUTOSPECTRALRCPP_R_BLAS}" ]; then
+    echo "configure: AUTOSPECTRALRCPP_R_BLAS is set -- the compiled code uses R's BLAS"
+  else
+    CXX_TEST=`"${R_HOME}/bin/R" CMD config CXX`
+    TEST_DIR=`mktemp -d 2>/dev/null || echo /tmp`
+    cat > "${TEST_DIR}/as_blas_test.cpp" <<'EOF_TEST'
+#define ACCELERATE_NEW_LAPACK
+#include <Accelerate/Accelerate.h>
+int main() {
+  double a[2] = {1.0, 2.0}, b[2] = {3.0, 4.0}, c[1] = {0.0};
+  cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, 1, 1, 2, 1.0, a, 2, b, 1, 0.0, c, 1);
+  return c[0] == 11.0 ? 0 : 1;
+}
+EOF_TEST
+    if ${CXX_TEST} "${TEST_DIR}/as_blas_test.cpp" -o "${TEST_DIR}/as_blas_test" -framework Accelerate \
+         >/dev/null 2>&1 && "${TEST_DIR}/as_blas_test"; then
+      BLAS_CPPFLAGS="-DAS_USE_ACCELERATE"
+      BLAS_LIBS_LINE="-framework Accelerate"
+      echo "configure: the compiled code uses Apple's Accelerate framework for BLAS and LAPACK"
+    else
+      echo "configure: Accelerate test failed -- the compiled code uses R's BLAS"
+    fi
+    rm -f "${TEST_DIR}/as_blas_test.cpp" "${TEST_DIR}/as_blas_test"
+    if [ "${TEST_DIR}" != "/tmp" ]; then rmdir "${TEST_DIR}" 2>/dev/null; fi
+  fi
 else
   # Linux: gfortran is expected to be present; include $(FLIBS) as normal
   # OpenMP is handled natively by GCC via $(SHLIB_OPENMP_CXXFLAGS)
@@ -47,6 +80,8 @@ sed \
   -e "s|@OPENMP_CPPFLAGS@|${OPENMP_CPPFLAGS}|g" \
   -e "s|@OPENMP_LIBS@|${OPENMP_LIBS}|g" \
   -e "s|@FLIBS_LINE@|${FLIBS_LINE}|g" \
+  -e "s|@BLAS_CPPFLAGS@|${BLAS_CPPFLAGS}|g" \
+  -e "s|@BLAS_LIBS_LINE@|${BLAS_LIBS_LINE}|g" \
   src/Makevars.in > src/Makevars
 
 exit 0

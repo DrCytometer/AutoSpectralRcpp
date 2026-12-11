@@ -23,6 +23,9 @@
 //   - Ported from EmbedSOM's bsom() (see embedsom_som.cpp in project
 //     history), replacing its std::thread chunk-per-thread partitioning
 //     with OpenMP work-sharing, consistent with the rest of this file.
+//   - For Euclidean and cosine distance, step 1 finds each event's nearest
+//     code from one matrix product per block of 128 events (blas_gemm.h):
+//     Euclidean minimises |c|^2 - 2 x.c and cosine maximises x.c / |c|.
 //   - Step 1 (nearest-code assignment) is parallelised over events using
 //     one accumulator buffer (ncodes x px sums, ncodes counts) PER THREAD,
 //     indexed by omp_get_thread_num() -- heap vectors, NOT thread_local
@@ -49,8 +52,11 @@
 #include <omp.h>
 #endif
 #include <cfloat>   // DBL_MAX -- missing from the flowsomlite reference; fixed here
+#include "blas_gemm.h"
 #include <cmath>
 #include <vector>
+#include <limits>
+#include <algorithm>
 
 using namespace Rcpp;
 
@@ -98,6 +104,9 @@ inline double dist_cosine( const double* p1, const double* p2, int px, int n, in
 }
 
 typedef double (*dist_fun)( const double*, const double*, int, int, int );
+
+// Events per matrix product in the batch trainer's nearest-code search.
+const int kSomBlock = 128;
 
 inline dist_fun get_dist_fun( int dist ) {
   switch ( dist ) {
@@ -190,12 +199,29 @@ NumericMatrix som_train_batch_cpp(
 
   const double min_radius = 1e-10;
 
+  const bool use_gemm = ( dist == 2 || dist == 4 );
+  const int  n_blocks = ( n + kSomBlock - 1 ) / kSomBlock;
+  std::vector<double> code_scale( ncodes );
+  if ( use_gemm ) as_blas_single_thread();
+
   for ( int epoch = 0; epoch < epochs; ++epoch ) {
 
     R_CheckUserInterrupt(); // safe here -- outside any parallel region
 
     std::fill( thread_sums.begin(),   thread_sums.end(),   0.0 );
     std::fill( thread_counts.begin(), thread_counts.end(), 0.0 );
+
+    // Euclidean and cosine: the nearest code from one matrix product per block
+    // of events. Euclidean minimises |c|^2 - 2 x.c; cosine maximises x.c / |c|
+    // (|x| is the same for every code). Codes are column-major ncodes x px,
+    // which as a row-major matrix is px x ncodes, the right operand.
+    if ( use_gemm ) {
+      for ( int cd = 0; cd < ncodes; ++cd ) {
+        double s = 0.0;
+        for ( int j = 0; j < px; ++j ) s += code_ptr[ cd + j * ncodes ] * code_ptr[ cd + j * ncodes ];
+        code_scale[ cd ] = dist == 4 ? ( s > 0.0 ? 1.0 / std::sqrt( s ) : 0.0 ) : s;
+      }
+    }
 
     // --- Step 1: assign every event to its nearest code (parallel over events) ---
 #pragma omp parallel default(shared)
@@ -207,17 +233,45 @@ NumericMatrix som_train_batch_cpp(
   double* my_sums   = &thread_sums[   (size_t) tid * ncodes * px ];
   double* my_counts = &thread_counts[ (size_t) tid * ncodes ];
 
+  if ( use_gemm ) {
+    std::vector<double> xb( (size_t) kSomBlock * px ), dots( (size_t) kSomBlock * ncodes );
+
 #pragma omp for schedule(static)
-  for ( int ev = 0; ev < n; ++ev ) {
-    int    nearest = 0;
-    double neard   = distf( &data_ptr[ ev ], &code_ptr[ 0 ], px, n, ncodes );
-    for ( int cd = 1; cd < ncodes; ++cd ) {
-      double tmp = distf( &data_ptr[ ev ], &code_ptr[ cd ], px, n, ncodes );
-      if ( tmp < neard ) { neard = tmp; nearest = cd; }
+    for ( int b = 0; b < n_blocks; ++b ) {
+      const int ev0 = b * kSomBlock;
+      const int bn  = std::min( kSomBlock, n - ev0 );
+      for ( int j = 0; j < px; ++j ) {
+        const double* col = &data_ptr[ (size_t) j * n + ev0 ];
+        for ( int r = 0; r < bn; ++r ) xb[ (size_t) r * px + j ] = col[ r ];
+      }
+      as_gemm_rm( bn, ncodes, px, xb.data(), px, code_ptr, ncodes, dots.data(), ncodes, 0.0 );
+      for ( int r = 0; r < bn; ++r ) {
+        const double* g = &dots[ (size_t) r * ncodes ];
+        int    nearest = 0;
+        double neard   = std::numeric_limits<double>::infinity();
+        for ( int cd = 0; cd < ncodes; ++cd ) {
+          const double tmp = dist == 4 ? -g[ cd ] * code_scale[ cd ] : code_scale[ cd ] - 2.0 * g[ cd ];
+          if ( tmp < neard ) { neard = tmp; nearest = cd; }
+        }
+        my_counts[ nearest ] += 1.0;
+        const double* x = &xb[ (size_t) r * px ];
+        for ( int j = 0; j < px; ++j ) my_sums[ nearest + j * ncodes ] += x[ j ];
+      }
     }
-    my_counts[ nearest ] += 1.0;
-    for ( int j = 0; j < px; ++j ) {
-      my_sums[ nearest + j * ncodes ] += data_ptr[ ev + j * n ];
+  } else {
+
+#pragma omp for schedule(static)
+    for ( int ev = 0; ev < n; ++ev ) {
+      int    nearest = 0;
+      double neard   = distf( &data_ptr[ ev ], &code_ptr[ 0 ], px, n, ncodes );
+      for ( int cd = 1; cd < ncodes; ++cd ) {
+        double tmp = distf( &data_ptr[ ev ], &code_ptr[ cd ], px, n, ncodes );
+        if ( tmp < neard ) { neard = tmp; nearest = cd; }
+      }
+      my_counts[ nearest ] += 1.0;
+      for ( int j = 0; j < px; ++j ) {
+        my_sums[ nearest + j * ncodes ] += data_ptr[ ev + j * n ];
+      }
     }
   }
 } // end omp parallel -- barrier guarantees every thread's buffer is complete

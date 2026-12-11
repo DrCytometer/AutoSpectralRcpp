@@ -83,6 +83,9 @@ writeFCS <- function(mat, keys, file.name, output.dir) {
     paste0(names(keys), delim, unlist(keys), delim, collapse = "")
   )
 
+  # Offsets are written in full, never in scientific notation (as.character()
+  # writes a round number such as 120000000 as "1.2e+08").
+  fmt <- function(x) format(x, scientific = FALSE, trim = TRUE)
   TEXT.start       <- 58L
   TEXT.end         <- nchar(text.segment, "bytes") + TEXT.start - 1L
   # nrow(mat)/ncol(mat) are R integers (32-bit); force double arithmetic
@@ -95,7 +98,7 @@ writeFCS <- function(mat, keys, file.name, output.dir) {
   repeat {
     DATA.start  <- TEXT.end + 1L
     DATA.end    <- DATA.start + data.stream.bytes - 1L
-    kw.len.new  <- nchar(DATA.start) + nchar(DATA.end)
+    kw.len.new  <- nchar(fmt(DATA.start)) + nchar(fmt(DATA.end))
     if (kw.len.new > kw.len.old) {
       TEXT.end   <- TEXT.end + kw.len.new - kw.len.old
       kw.len.old <- kw.len.new
@@ -105,20 +108,20 @@ writeFCS <- function(mat, keys, file.name, output.dir) {
   # Stamp resolved offsets into TEXT segment
   text.segment <- sub(
     paste0(delim, "$BEGINDATA", delim, "0", delim),
-    paste0(delim, "$BEGINDATA", delim, DATA.start, delim),
+    paste0(delim, "$BEGINDATA", delim, fmt(DATA.start), delim),
     text.segment, fixed = TRUE
   )
   text.segment <- sub(
     paste0(delim, "$ENDDATA", delim, "0", delim),
-    paste0(delim, "$ENDDATA", delim, DATA.end, delim),
+    paste0(delim, "$ENDDATA", delim, fmt(DATA.end), delim),
     text.segment, fixed = TRUE
   )
 
   # --- 4. Build 58-byte header ----------------------------------------------
   # Per FCS 3.1 spec: if any offset exceeds 8 characters, write 0 in the
   # header field and rely on the TEXT segment keywords instead.
-  h_t <- if (nchar(TEXT.start) > 8 || nchar(TEXT.end) > 8) c(0L, 0L) else c(TEXT.start, TEXT.end)
-  h_d <- if (nchar(DATA.start) > 8 || nchar(DATA.end) > 8) c(0L, 0L) else c(DATA.start, DATA.end)
+  h_t <- if (nchar(fmt(TEXT.start)) > 8 || nchar(fmt(TEXT.end)) > 8) c(0L, 0L) else c(TEXT.start, TEXT.end)
+  h_d <- if (nchar(fmt(DATA.start)) > 8 || nchar(fmt(DATA.end)) > 8) c(0L, 0L) else c(DATA.start, DATA.end)
 
   header <- paste0(
     sprintf("%-10s", "FCS3.1"),
@@ -145,4 +148,30 @@ writeFCS <- function(mat, keys, file.name, output.dir) {
   )
 
   invisible(NULL)
+}
+
+
+#' @title Append Events to an FCS File
+#'
+#' @description
+#' Appends events to an FCS file whose header and TEXT segment are already
+#' written, as little-endian 32-bit floats, and the closing 8-byte footer when
+#' `footer = TRUE`. Lets `AutoSpectral::unmix.fcs()` write a file one chunk of
+#' events at a time instead of holding the whole file in memory. The caller
+#' writes the header and TEXT segment (with the final event count) and is
+#' responsible for appending exactly that many events.
+#'
+#' @param file.path Character, path of the FCS file.
+#' @param mat Numeric matrix, events x channels, in the file's channel order.
+#' @param footer Logical, append the footer after the events. Default `FALSE`.
+#'
+#' @return `NULL`, invisibly.
+#'
+#' @export
+
+fcs.append.data <- function( file.path, mat, footer = FALSE ) {
+  mat <- as.matrix( mat )
+  storage.mode( mat ) <- "double"
+  fcs_rcpp_append_data( path.expand( file.path ), mat, isTRUE( footer ), FALSE )
+  invisible( NULL )
 }

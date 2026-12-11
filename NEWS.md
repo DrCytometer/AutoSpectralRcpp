@@ -1,3 +1,95 @@
+# AutoSpectralRcpp 2.0.0 (in development)
+
+## New features
+
+- `unmix.per.cell.af.fast()` / `unmix_per_cell_af_cpp()`: an AF library of
+several profiles, as AutoSpectral and Honeychrome combine them: one mean row
+per profile (`mean_rows`) and three rows of the variance of the negative per
+profile; each cell is judged at the mean row with the smallest residual, and
+the variance returned for M2pg is the first profile's. With one profile the
+results are unchanged.
+- `fix_envelope_source_rcpp()`: the per-target work of AutoSpectral's
+Spectral Correction pair slopes for one source (anchored Huber slopes,
+coverage, span and the binned quantiles), reading the events in place, with
+the same numbers as the R code. `fix_anchored_batch_rcpp()` shares its
+per-target code (unchanged results).
+- `fix_lasso_path_rcpp()`: the coordinate-descent lasso path of Spectral
+Correction's joint lasso cross-check and of `correct.spectra.glasso()`, with
+the same numbers as the R code.
+- Joint pipeline (`unmix.autospectral.rcpp( pipeline = "joint" )`), same
+results to rounding:
+  - a candidate variant swap is solved from the cell's inverse normal matrix
+  by the rank-2 Woodbury identity (O(F^2)) instead of a new Cholesky solve,
+  and an accepted swap updates that inverse the same way;
+  - variant banks that cannot pass the residual gate are skipped (exact
+  Cauchy-Schwarz bound; without cell weighting);
+  - candidates are ranked without `pow()` or square roots;
+  - the first-pass AF choice works on blocks of 128 cells, one matrix product
+  per projection.
+  About 2.3 times faster with variants and 2 times faster with AF only (one
+  thread, synthetic 31-colour panel); 1.4 times with `cell.weight = TRUE`.
+- `writeFCS()` writes the data offsets in full: a data segment ending on a round
+byte count (such as 120000000) was written as `1.2e+08` and the write stopped
+with "FCS header is 59 bytes".
+- `fcs.append.data()`: appends events (as float32) and optionally the footer
+to an FCS file whose header is already written, so that
+`AutoSpectral::unmix.fcs()` can write a file one chunk at a time.
+- `unmix.per.cell.af.fast()` and `unmix.m2pg.fast()` read each block of events
+straight from R's column-major matrices and M2pg returns its result in R's
+layout: no transposed copies of the events, start, ridge or shape variances
+(about 20% less peak memory), the same results bit for bit.
+- `unmix.m2pg.fast()` solves 8 events at once (`lanes`; 4, or 0 for one at a
+time): their normal matrices are stored interleaved, so every step of the
+Cholesky, the triangular solves and the inverse diagonal is one vector
+operation over the events, as in Honeychrome's M2pg kernel. Shape terms (the
+AF shape bend, variant terms) change only the packed lower triangle of
+S W S', as La rank-one updates from one forward solve. Same results to
+rounding; about 2 times faster on one thread, 2.4 times with variant terms.
+- `knn.fast()`: exact k nearest neighbours by brute force, with the dot
+products as matrix products on tiles of rows; the same neighbours as
+`FNN::get.knnx()`, about 20 times faster on spectra. Used by
+`AutoSpectral::get.af.spectra()` for its refinement.
+- `som_train_batch_cpp()` finds each event's nearest code from one matrix
+product per block of 128 events for Euclidean and cosine distance; the same
+codes, 7 to 9 times faster.
+- `unmix.per.cell.af.fast()` works on blocks of 128 events (one matrix product
+each for the OLS unmix, the AF numerators, the fitted signal, the spread term
+and the fluorophore cross-terms), reuses the AF numerators for the residual
+cross-terms (each AF residual direction is orthogonal to the spectra), and
+ranks the positivity-weighted score without logs. The same AF choices and
+values to rounding. `return.variance = TRUE` also returns the variance of the
+negative at the mean AF, which M2pg needs.
+- `unmix.per.cell.af.fast()`: compiled per-cell AF unmixing for the
+AutoSpectral 2.0.0 `"noise"` pipeline, called by `AutoSpectral::unmix.per.cell.af(
+use.rcpp = TRUE )`. The joint L2 or positivity-weighted AF choice, the clamped
+or noise-aware AF abundance and the AF removal, in one OpenMP loop over
+events; equal to the R code to rounding.
+- `unmix.m2pg.fast()`: compiled penalised GLS rounds of M2pg for
+`AutoSpectral::unmix.m2pg( use.rcpp = TRUE )`: noise-model weights, the
+positivity ridge removed from each reported fluorophore, the AF solved or
+fixed, and shape terms integrated out (Woodbury); equal to the R code to
+rounding.
+- `af.bend.fluorophores.fast()`: compiled AF shape bend of per-cell AF for
+`AutoSpectral::unmix.per.cell.af( use.rcpp = TRUE )` with a bend from
+`AutoSpectral::set.model.af.bend()`; equal to the R code to rounding.
+- `unmix.m2pg.fast()` and `af.bend.fluorophores.fast()` work on blocks of 128
+events: the products every event needs (the fitted signal, S W S' through the
+packed outer products of the spectra, S W y, and for the bend S W E', E W E'
+and E W d) are one matrix product per block, and the bend finishes early an
+event whose robust reweighting leaves its weights unchanged. Same results to
+rounding.
+- The compiled code uses a fast BLAS when one is found at install: Apple's
+Accelerate framework on macOS (`configure` checks that a test program using it
+compiles and runs) and the static OpenBLAS shipped with Rtools on Windows,
+linked into the package's own library. It is linked before R's BLAS and LAPACK,
+so it serves the blocked kernels and every Armadillo matrix operation in the
+package, the 1.9.x pipelines included; R's own matrix operations keep R's BLAS.
+OpenBLAS runs each call on the calling thread (set when the package loads),
+since the kernels run cells in parallel with OpenMP. `kernel.blas()` reports
+which BLAS is in use; install with `AUTOSPECTRALRCPP_R_BLAS=1` to use R's BLAS
+instead.
+
+
 # AutoSpectralRcpp 1.3.6 (2026-11-26)
 
 ## Bug fixes

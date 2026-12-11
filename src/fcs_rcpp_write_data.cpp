@@ -31,6 +31,50 @@ using namespace Rcpp;
 // chunk, which is well within budget.  Adjust if needed.
 static const int64_t CHUNK_ROWS = 131072;
 
+// Writes the rows of data_mat (events x channels) as row-major float32,
+// CHUNK_ROWS events at a time, byte-swapped when swap is TRUE. Closes the file
+// and stops on a short write.
+static void write_float_rows(FILE* f, const NumericMatrix& data_mat, bool swap, const std::string& file_path) {
+    const int64_t n_row = data_mat.nrow();
+    const int64_t n_col = data_mat.ncol();
+    // Rcpp NumericMatrix is column-major: data_mat(row, col) = col*n_row + row.
+    // FCS requires row-major float32: event0[ch0,ch1,...], event1[ch0,ch1,...].
+    const int64_t chunk_rows = std::min((int64_t)CHUNK_ROWS, n_row);
+    std::vector<float> buf(chunk_rows * n_col);
+    const double* base = data_mat.begin();
+    int64_t rows_remaining = n_row;
+    int64_t row_offset     = 0;
+    while (rows_remaining > 0) {
+        int64_t rows_this_chunk = std::min(CHUNK_ROWS, rows_remaining);
+        for (int64_t col = 0; col < n_col; col++) {
+            const double* col_ptr = base + col * n_row + row_offset;
+            for (int64_t r = 0; r < rows_this_chunk; r++) {
+                buf[r * n_col + col] = static_cast<float>(col_ptr[r]);
+            }
+        }
+        if (swap) {
+            for (int64_t k = 0; k < rows_this_chunk * n_col; k++) {
+                char* p = reinterpret_cast<char*>(&buf[k]);
+                std::swap(p[0], p[3]);
+                std::swap(p[1], p[2]);
+            }
+        }
+        int64_t n_vals  = rows_this_chunk * n_col;
+        int64_t written = static_cast<int64_t>(
+            std::fwrite(buf.data(), sizeof(float), n_vals, f)
+        );
+        if (written != n_vals) {
+            std::fclose(f);
+            stop("Failed to write data chunk at row " +
+                 std::to_string(row_offset) + ": wrote " +
+                 std::to_string(written) + " of " +
+                 std::to_string(n_vals) + " values to " + file_path);
+        }
+        row_offset     += rows_this_chunk;
+        rows_remaining -= rows_this_chunk;
+    }
+}
+
 // [[Rcpp::export]]
 void fcs_rcpp_write_data(
         const std::string& file_path,
@@ -39,9 +83,6 @@ void fcs_rcpp_write_data(
         NumericMatrix      data_mat,       // events (rows) x channels (cols)
         bool               swap           // byte-swap for big-endian output
 ) {
-    const int64_t n_row = data_mat.nrow();
-    const int64_t n_col = data_mat.ncol();
-
     // validate header length
     if ((int64_t)header.size() != 58)
         stop("header must be exactly 58 bytes, got " +
@@ -66,51 +107,7 @@ void fcs_rcpp_write_data(
     }
 
     // --- write DATA segment: transpose + cast double->float32 + optional swap ---
-    // Rcpp NumericMatrix is column-major: data_mat(row, col) = col*n_row + row.
-    // FCS requires row-major float32: event0[ch0,ch1,...], event1[ch0,ch1,...].
-    // We process CHUNK_ROWS events at a time to bound peak memory.
-
-    const int64_t chunk_rows = std::min((int64_t)CHUNK_ROWS, n_row);
-    std::vector<float> buf(chunk_rows * n_col);
-
-    int64_t rows_remaining = n_row;
-    int64_t row_offset     = 0;
-
-    while (rows_remaining > 0) {
-        int64_t rows_this_chunk = std::min(CHUNK_ROWS, rows_remaining);
-
-        // transpose chunk from column-major double into row-major float32
-        for (int64_t col = 0; col < n_col; col++) {
-            const double* col_ptr = &data_mat(row_offset, col);  // col-major ptr
-            for (int64_t r = 0; r < rows_this_chunk; r++) {
-                buf[r * n_col + col] = static_cast<float>(col_ptr[r]);
-            }
-        }
-
-        // byte-swap if writing big-endian (rare but spec-legal)
-        if (swap) {
-            for (int64_t k = 0; k < rows_this_chunk * n_col; k++) {
-                char* p = reinterpret_cast<char*>(&buf[k]);
-                std::swap(p[0], p[3]);
-                std::swap(p[1], p[2]);
-            }
-        }
-
-        int64_t n_vals  = rows_this_chunk * n_col;
-        int64_t written = static_cast<int64_t>(
-            std::fwrite(buf.data(), sizeof(float), n_vals, f)
-        );
-        if (written != n_vals) {
-            std::fclose(f);
-            stop("Failed to write data chunk at row " +
-                 std::to_string(row_offset) + ": wrote " +
-                 std::to_string(written) + " of " +
-                 std::to_string(n_vals) + " values");
-        }
-
-        row_offset     += rows_this_chunk;
-        rows_remaining -= rows_this_chunk;
-    }
+    write_float_rows(f, data_mat, swap, file_path);
 
     // --- write footer (FCS standard: 8 ASCII zeros) ---
     const char footer[8] = {'0','0','0','0','0','0','0','0'};
@@ -119,5 +116,30 @@ void fcs_rcpp_write_data(
         stop("Failed to write FCS footer to: " + file_path);
     }
 
+    std::fclose(f);
+}
+
+// Appends the rows of data_mat (events x channels) to an FCS file whose header
+// and TEXT segment are already written, as row-major float32, and the 8-byte
+// footer when footer is TRUE. Lets a file be written one chunk of events at a
+// time.
+// [[Rcpp::export]]
+void fcs_rcpp_append_data(
+        const std::string& file_path,
+        NumericMatrix      data_mat,
+        bool               footer,
+        bool               swap
+) {
+    FILE* f = std::fopen(file_path.c_str(), "ab");
+    if (!f)
+        stop("Cannot open file for appending: " + file_path);
+    if (data_mat.nrow() > 0) write_float_rows(f, data_mat, swap, file_path);
+    if (footer) {
+        const char foot[8] = {'0','0','0','0','0','0','0','0'};
+        if (std::fwrite(foot, 1, 8, f) != 8) {
+            std::fclose(f);
+            stop("Failed to write FCS footer to: " + file_path);
+        }
+    }
     std::fclose(f);
 }

@@ -5,6 +5,9 @@
 #include <numeric>
 #include <cmath>
 #include <map>
+#include <limits>
+
+#include "blas_gemm.h"
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -15,6 +18,9 @@
 
 using namespace Rcpp;
 using namespace arma;
+
+// Cells per matrix product in the first-pass AF choice.
+static const int kAfBlock = 128;
 
 static double quantile_type7(arma::vec x, double p) {
   const uword n = x.n_elem;
@@ -34,6 +40,7 @@ struct FluorPrecomp {
   int     master_idx = -1;
 
   mat  v_mats;      // n_variants x D  – candidate mixing matrix
+  mat  v_mats_t;    // D x n_variants  – the same, one variant per contiguous column
   mat  delta;       // n_variants x D  – (v_mats - master_row), pre-centred
 
   // Leakage prediction via the other-endmember pseudoinverse
@@ -44,6 +51,7 @@ struct FluorPrecomp {
   mat  r_lib;       // D x n_variants  – residual component of each variant delta
   mat  r_lib_sq;    // D x n_variants  – r_lib .* r_lib (for weighted self-dots)
   vec  r_dots;      // n_variants      – dot(r_lib(:,v), r_lib(:,v))
+  double r_min = 0.0; //               – min_v ||r_lib(:,v)||, for the bank skip
 
   // Exact single-swap (Frisch-Waugh) helpers. M is the projector orthogonal to
   // the other F-1 endmembers, so everything the rest of the panel can explain
@@ -134,9 +142,10 @@ arma::mat unmix_autospectral_joint_cpp(
   // endmembers, and that is the quantity the exact variant-swap solution is
   // written in terms of.
   mat SS_inv;
+  bool ss_inv_ok = true;
   {
     const mat SST_raw = symmatu(spectra * spectra.t());
-    if (!inv_sympd(SS_inv, SST_raw)) SS_inv = pinv(SST_raw);
+    if (!inv_sympd(SS_inv, SST_raw)) { SS_inv = pinv(SST_raw); ss_inv_ok = false; }
   }
 
   // Detector-major copy of af_spectra (D x nAF). Used in the per-cell loop
@@ -144,6 +153,7 @@ arma::mat unmix_autospectral_joint_cpp(
   // a genuine contiguous column instead of transposing a (memory-strided)
   // row of af_spectra on every cell.
   const mat af_spectra_t = af_spectra.t();
+  const mat spectra_t    = spectra.t();                            // D x F
 
   // AF helpers — computed in weighted detector space
   const mat v_lib_af  = P * af_spectra.t();                        // F   x nAF
@@ -191,6 +201,25 @@ arma::mat unmix_autospectral_joint_cpp(
   const mat v_lib_af_w = v_lib_af.each_col() % w_af;              // F x nAF
   const vec c_fluor_af = (sum(v_lib_af_w % v_lib_af_w, 0)).t();   // nAF
 
+  // Row-major right operands of the blocked AF choice (blas_gemm.h): the
+  // memory of each transposed matrix is the row-major operand. P (F x D) is
+  // the row-major D x F operand and spectra_t the row-major F x D one.
+  const mat r_lib_af_rm   = r_lib_af.t();     // row-major D x nAF
+  const mat r_lib_af_w_rm = r_lib_af_w.t();   // row-major D x nAF
+  const mat v_lib_af_w_rm = v_lib_af_w.t();   // row-major F x nAF
+
+  // Candidate swaps are compared only by order and against a score of 1, so
+  // they are ranked by a monotone transform of the joint score
+  // resid_ratio^alpha * leakage_ratio^(1 - alpha): its fourth power when
+  // alpha = 0.5 (no roots or powers), otherwise its log.
+  const bool   alpha_half = (alpha == 0.5);
+  const double key_limit  = alpha_half ? 1.0 : 0.0;
+  auto joint_key = [alpha, alpha_half](double rss_ratio, double leakage_ratio) -> double {
+    const double r2 = std::max(rss_ratio, 1e-16);
+    const double l  = std::max(leakage_ratio, 1e-8);
+    return alpha_half ? r2 * l * l : 0.5 * alpha * std::log(r2) + (1.0 - alpha) * std::log(l);
+  };
+
   // Determine whether endmember variant optimisation is requested.
   const bool af_only = (variants_list.size() == 0);
 
@@ -218,6 +247,7 @@ arma::mat unmix_autospectral_joint_cpp(
       pc.master_idx = name_to_idx[fname];
       pc.v_mats     = as<mat>(variants_list[i]);
       pc.n_variants = pc.v_mats.n_rows;
+      pc.v_mats_t   = pc.v_mats.t();
       if (pc.n_variants == 0) { pc.active = false; continue; }
 
       const rowvec master_row = spectra.row(pc.master_idx);
@@ -254,6 +284,7 @@ arma::mat unmix_autospectral_joint_cpp(
       pc.r_dots.set_size(pc.n_variants);
       for (uword v = 0; v < pc.n_variants; ++v)
         pc.r_dots[v] = dot(pc.r_lib.col(v), pc.r_lib.col(v));
+      pc.r_min = std::sqrt(std::max(pc.r_dots.min(), 0.0));
 
       // Exact single-swap helpers. M delta = delta - S_nof^T (U_nof delta), and
       // U_nof delta is already v_lib, so g_lib costs one product.
@@ -320,6 +351,7 @@ arma::mat unmix_autospectral_joint_cpp(
 #ifdef _OPENMP
   omp_set_num_threads(n_threads);
 #endif
+  as_blas_single_thread();
 
 #pragma omp parallel
 {
@@ -345,7 +377,6 @@ arma::mat unmix_autospectral_joint_cpp(
   static thread_local vec resid;
   static thread_local vec resid_raw;
   static thread_local vec fluor_unmixed;
-  static thread_local mat cell_S;
   static thread_local mat cell_S_F_w;
   static thread_local vec unmixed_full;
   static thread_local vec sqrt_w;
@@ -379,7 +410,13 @@ arma::mat unmix_autospectral_joint_cpp(
   static thread_local vec b_trial;
   static thread_local rowvec s_new;
   static thread_local vec col_update;
-  static thread_local rowvec prev_row;
+  // Inverse of the cell's normal matrix (Woodbury commits) and its scratch,
+  // and the cell's current panel, one spectrum per contiguous column.
+  static thread_local mat G;
+  static thread_local vec wb_d, wb_h, wb_z, wb_g;
+  static thread_local mat panel_t;
+  // Blocked first-pass AF choice.
+  static thread_local std::vector<double> af_init, af_fit, af_rw, af_cr, af_kn, af_wi, af_cf;
 
   static thread_local vec rsw;        // resid .* sqrt_w        (recomputed per pass)
   static thread_local vec w_eff;      // sqrt_w .* sqrt_w       (per cell, weighted path only)
@@ -424,7 +461,6 @@ arma::mat unmix_autospectral_joint_cpp(
   resid.set_size(D);
   resid_raw.set_size(D);
   fluor_unmixed.set_size(F);
-  cell_S.set_size(F + 1, D);
   cell_S_F_w.set_size(F, D);
   unmixed_full.set_size(F + 1);
   sqrt_w.set_size(D);
@@ -458,7 +494,12 @@ arma::mat unmix_autospectral_joint_cpp(
   b_trial.set_size(F);
   s_new.set_size(D);
   col_update.set_size(F);
-  prev_row.set_size(D);
+  G.set_size(F, F);
+  wb_d.set_size(F); wb_h.set_size(F); wb_z.set_size(F); wb_g.set_size(F);
+  panel_t.set_size(D, F);
+  af_init.resize(kAfBlock * F); af_fit.resize(kAfBlock * D); af_rw.resize(kAfBlock * D);
+  af_cr.resize(kAfBlock * nAF); af_kn.resize(kAfBlock * nAF); af_wi.resize(kAfBlock * F);
+  af_cf.resize(kAfBlock * nAF);
 
   rsw.set_size(D);
   w_eff.set_size(D);
@@ -532,14 +573,61 @@ arma::mat unmix_autospectral_joint_cpp(
     return score_af_vec[best_j];
   };
 
-#pragma omp for schedule(dynamic, 64)
-  for (uword i = 0; i < N; ++i) {
-    const vec cell_raw = raw_data.unsafe_col(i);
-    uword j_af; double k_af;
-    score_af(cell_raw, j_af, k_af);
-    af_index_vec[i]     = j_af;
-    af_abundance_vec[i] = k_af;
-    resid_mat.col(i)    = cell_raw - k_af * af_spectra_t.col(j_af);
+  // First AF pass, blocks of kAfBlock cells: the projections every cell needs
+  // (init_f = P y, the fitted signal S' init_f, the AF numerators and
+  // cross-terms) are one matrix product per block, and the score of
+  // score_af() is ranked as resid_sq * fluor_sq (the same order as
+  // presid * pfluor, without the roots; the first minimum wins).
+#pragma omp for schedule(dynamic, 1)
+  for (uword blk = 0; blk < (N + kAfBlock - 1) / kAfBlock; ++blk) {
+    const uword i0 = blk * kAfBlock;
+    const int   B  = (int)std::min<uword>(kAfBlock, N - i0);
+    const double* Y = raw_data.colptr(i0);   // row-major B x D
+    as_gemm_rm(B, F, D, Y, D, P.memptr(), F, af_init.data(), F, 0.0);
+    as_gemm_rm(B, D, F, af_init.data(), F, spectra_t.memptr(), D, af_fit.data(), D, 0.0);
+    for (size_t t = 0; t < (size_t)B * D; ++t) af_fit[t] = Y[t] - af_fit[t];   // the residual
+    if (cell_weight) {
+      for (int b = 0; b < B; ++b)
+        for (uword d = 0; d < D; ++d) af_rw[(size_t)b * D + d] = af_fit[(size_t)b * D + d] * w_global[d];
+      as_gemm_rm(B, nAF, D, Y, D, r_lib_af_w_rm.memptr(), nAF, af_kn.data(), nAF, 0.0);
+      as_gemm_rm(B, nAF, D, af_rw.data(), D, r_lib_af_rm.memptr(), nAF, af_cr.data(), nAF, 0.0);
+    } else {
+      as_gemm_rm(B, nAF, D, Y, D, r_lib_af_rm.memptr(), nAF, af_cr.data(), nAF, 0.0);
+    }
+    for (int b = 0; b < B; ++b)
+      for (uword f = 0; f < F; ++f) af_wi[(size_t)b * F + f] = w_af[f] * af_init[(size_t)b * F + f];
+    as_gemm_rm(B, nAF, F, af_wi.data(), F, v_lib_af_w_rm.memptr(), nAF, af_cf.data(), nAF, 0.0);
+
+    for (int b = 0; b < B; ++b) {
+      const uword i = i0 + b;
+      const double* res = &af_fit[(size_t)b * D];
+      const double* rw  = cell_weight ? &af_rw[(size_t)b * D] : res;
+      double brs = 0.0;
+      for (uword d = 0; d < D; ++d) brs += rw[d] * res[d];
+      brs = std::max(brs, 1e-16);
+      const double* wi = &af_wi[(size_t)b * F];
+      double bfs = 0.0;
+      for (uword f = 0; f < F; ++f) bfs += wi[f] * wi[f];
+      bfs = std::max(bfs, 1e-16);
+      const double* cr = &af_cr[(size_t)b * nAF];
+      const double* kn = cell_weight ? &af_kn[(size_t)b * nAF] : cr;
+      const double* cf = &af_cf[(size_t)b * nAF];
+      uword best = 0;
+      double best_prod = std::numeric_limits<double>::infinity(), best_k = 0.0;
+      for (uword j = 0; j < nAF; ++j) {
+        const double k  = std::max(kn[j], 0.0) / r_dots_af[j];
+        const double rs = brs - 2.0 * k * cr[j] + k * k * r_dots_af_w[j];
+        const double fs = bfs - 2.0 * k * cf[j] + k * k * c_fluor_af[j];
+        const double prod = std::max(rs, 0.0) * std::max(fs, 0.0);
+        if (prod < best_prod) { best_prod = prod; best = j; best_k = k; }
+      }
+      af_index_vec[i]     = best;
+      af_abundance_vec[i] = best_k;
+      double* rc = resid_mat.colptr(i);
+      const double* y = Y + (size_t)b * D;
+      const double* a = af_spectra_t.colptr(best);
+      for (uword d = 0; d < D; ++d) rc[d] = y[d] - best_k * a[d];
+    }
   }
 
 #pragma omp single
@@ -621,7 +709,8 @@ for (int af_pass = 1; af_pass < n_af_passes; ++af_pass) {
 
     // Only needed for the joint variant-selection pass loop and try_commit's
     // incremental Gram update below
-    cell_S.rows(0, F - 1) = spectra;
+    panel_t = spectra_t;
+    bool G_ready = false, G_ok = false, panel_changed = false;
 
     if (cell_weight) {
       A_base = cell_S_F_w * cell_S_F_w.t();
@@ -703,7 +792,6 @@ for (int af_pass = 1; af_pass < n_af_passes; ++af_pass) {
           // incremental: it does not care which variant is currently applied.
           const double ms_y     = a_base[pc.master_idx] / pc.c_ff;
           const double R0_f     = R0 + a_base[pc.master_idx] * ms_y;
-          const double R0_sqrt  = std::sqrt(R0);
           const double R0_gate  = 1.1025 * R0;            // (1.05^2) * R0
 
           cross_v.subvec(0, nv - 1) = pc.g_lib.t() * cell_resid;
@@ -730,14 +818,9 @@ for (int af_pass = 1; af_pass < n_af_passes; ++af_pass) {
                 std::abs(c_vec[o] - a_f_v * (uf[o] + hv[o]));
             const double leakage_ratio = leak_num / base_leakage;
 
-            const double resid_ratio =
-              std::sqrt(std::max(new_rss, 0.0)) / R0_sqrt;
-            const double joint_score =
-              std::pow(std::max(resid_ratio,   1e-8), alpha) *
-              std::pow(std::max(leakage_ratio, 1e-8), 1.0 - alpha);
-
-            if (joint_score < 1.0)
-              candidates.push_back({joint_score, ai, v});
+            const double key = joint_key(new_rss / R0, leakage_ratio);
+            if (key < key_limit)
+              candidates.push_back({key, ai, v});
           }
         } else {
           // ---- Vectorised residual-ratio scan over all variants at once ----
@@ -750,6 +833,11 @@ for (int af_pass = 1; af_pass < n_af_passes; ++af_pass) {
           // Writes below go into the leading nv elements of the pre-sized
           // cross_v / drsq_v / g_cur buffers -- endmembers with fewer variants
           // than max_n_variants never trigger a resize.
+          // Bank skip (exact): with no variant applied, a variant's RSS is
+          // |resid - a r_v|^2 >= (a |r_v| - |resid|)^2, so when a min|r_v|
+          // exceeds 2.05 |resid| no variant of this endmember can pass the
+          // 1.05 residual-ratio gate and the bank is not scanned.
+          if (!cell_weight && cur_v < 0 && abund * pc.r_min > 2.05 * rss_curr_sqrt * (1.0 + 1e-12)) continue;
           if (cell_weight && !q_ready[ai]) {
             q_by_active[ai] = pc.r_lib_sq.t() * w_eff;
             q_ready[ai] = 1;
@@ -788,14 +876,9 @@ for (int af_pass = 1; af_pass < n_af_passes; ++af_pass) {
             }
             const double leakage_ratio = leak_num / base_leakage;
 
-            const double resid_ratio =
-              std::sqrt(std::max(new_rss, 0.0)) / rss_curr_sqrt;
-            const double joint_score =
-              std::pow(std::max(resid_ratio,   1e-8), alpha) *
-              std::pow(std::max(leakage_ratio, 1e-8), 1.0 - alpha);
-
-            if (joint_score < 1.0)
-              candidates.push_back({joint_score, ai, v});
+            const double key = joint_key(new_rss / rss_curr, leakage_ratio);
+            if (key < key_limit)
+              candidates.push_back({key, ai, v});
           }
         }
       }
@@ -857,54 +940,100 @@ for (int af_pass = 1; af_pass < n_af_passes; ++af_pass) {
 
       if (commits.empty()) break;
 
+      // A swap changes row and column idx of the cell's normal matrix A_base:
+      // a symmetric rank-2 change e d' + d e', with d the change of column idx
+      // (its idx entry halved). With G = A_base^-1 kept for the cell, the
+      // trial solution follows from the Woodbury identity in O(F^2) and an
+      // accepted swap updates G the same way. G starts as the panel's inverse
+      // Gram without cell weights, else as A_base's inverse computed once for
+      // the cell; when that inverse does not exist, or the 2 x 2 Woodbury
+      // system is singular, the trial is solved in full as before.
       auto try_commit = [&](int opt_i, uword v) -> bool {
         const FluorPrecomp& pc_v = precomp[opt_i];
         const int idx = pc_v.master_idx;
 
-        prev_row = cell_S.row(idx);
-        cell_S.row(idx) = pc_v.v_mats.row(v);
-
         s_new      = pc_v.v_mats.row(v) % sqrt_w.t();
         col_update = cell_S_F_w * s_new.t();
-
-        A_trial = A_base;
-        for (uword r = 0; r < F; ++r) {
-          A_trial(r, idx) = col_update[r];
-          A_trial(idx, r) = col_update[r];
-        }
-        A_trial(idx, idx) = arma::dot(s_new, s_new);
-
+        col_update[idx] = arma::dot(s_new, s_new);
         b_trial = b_base;
         b_trial[idx] = arma::dot(s_new, y_vec);
 
-        // A_trial is a Gram matrix (symmetric positive-definite); use the
-        // Cholesky path, falling back to LU automatically if not SPD.
-        bool success = arma::solve(trial_unmixed, A_trial, b_trial,
-                                   arma::solve_opts::fast + arma::solve_opts::likely_sympd);
-        if (!success) {
-          cell_S.row(idx) = prev_row; // Linear dependency fault protection
-          return false;
+        if (!G_ready) {
+          if (!cell_weight && !panel_changed && ss_inv_ok) { G = SS_inv; G_ok = true; }
+          else G_ok = inv_sympd(G, symmatu(A_base));
+          G_ready = true;
         }
+        bool woodbury = false;
+        double K00 = 0.0, K01 = 0.0, K11 = 0.0, det = 0.0;
+        if (G_ok) {
+          wb_d = col_update - A_base.col(idx);
+          wb_d[idx] = 0.5 * (col_update[idx] - A_base(idx, idx));
+          wb_h = G * wb_d;
+          wb_z = G * b_trial;
+          wb_g = G.col(idx);
+          K00 = wb_g[idx];
+          K01 = 1.0 + wb_h[idx];
+          K11 = arma::dot(wb_d, wb_h);
+          det = K00 * K11 - K01 * K01;
+          if (std::isfinite(det) && std::abs(det) > 1e-12 * (std::abs(K00 * K11) + K01 * K01)) {
+            const double r0 = wb_z[idx], r1 = arma::dot(wb_h, b_trial);
+            const double t0 = (K11 * r0 - K01 * r1) / det;
+            const double t1 = (K00 * r1 - K01 * r0) / det;
+            trial_unmixed = wb_z - t0 * wb_g - t1 * wb_h;
+            woodbury = true;
+          }
+        }
+        if (!woodbury) {
+          // A_trial is a Gram matrix (symmetric positive-definite); use the
+          // Cholesky path, falling back to LU automatically if not SPD.
+          A_trial = A_base;
+          A_trial.col(idx) = col_update;
+          A_trial.row(idx) = col_update.t();
+          if (!arma::solve(trial_unmixed, A_trial, b_trial,
+                           arma::solve_opts::fast + arma::solve_opts::likely_sympd))
+            return false;   // linear dependency fault protection
+        }
+        if (!trial_unmixed.is_finite()) return false;
 
-        trial_resid_raw = cell_resid - cell_S.rows(0, F - 1).t() * clamp(trial_unmixed, 0.0, datum::inf);
+        // residual of the trial: the cell minus the positive fluorophores
+        // times the panel with the variant in place of row idx
+        trial_resid_raw = cell_resid;
+        double* tr = trial_resid_raw.memptr();
+        for (uword f = 0; f < F; ++f) {
+          const double xf = trial_unmixed[f];
+          if (!(xf > 0.0)) continue;
+          const double* col = ((int)f == idx) ? pc_v.v_mats_t.colptr(v) : panel_t.colptr(f);
+          for (uword d = 0; d < D; ++d) tr[d] -= xf * col[d];
+        }
         trial_resid = trial_resid_raw % sqrt_w;
         const double trial_rss = dot(trial_resid, trial_resid);
+        if (!(trial_rss < rss_accepted)) return false;
 
-        if (trial_rss < rss_accepted) {
-          best_v[opt_i] = (int)v;
-          fluor_unmixed = trial_unmixed;
-          resid_raw     = trial_resid_raw;
-          resid         = trial_resid;
-          rss_accepted  = trial_rss;
-
-          cell_S_F_w.row(idx) = s_new;
-          A_base = A_trial;
-          b_base = b_trial;
-          return true;
+        best_v[opt_i] = (int)v;
+        fluor_unmixed = trial_unmixed;
+        resid_raw     = trial_resid_raw;
+        resid         = trial_resid;
+        rss_accepted  = trial_rss;
+        cell_S_F_w.row(idx) = s_new;
+        panel_t.col(idx)    = pc_v.v_mats_t.col(v);
+        if (woodbury) {
+          // G <- G - [g h] K^-1 [g h]'
+          const double c_gg = K11 / det, c_gh = -K01 / det, c_hh = K00 / det;
+          for (uword c = 0; c < F; ++c) {
+            const double gc = wb_g[c], hc = wb_h[c];
+            double* Gc = G.colptr(c);
+            for (uword r = 0; r < F; ++r)
+              Gc[r] -= c_gg * wb_g[r] * gc + c_gh * (wb_g[r] * hc + wb_h[r] * gc) + c_hh * wb_h[r] * hc;
+          }
+          A_base.col(idx) = col_update;
+          A_base.row(idx) = col_update.t();
         } else {
-          cell_S.row(idx) = prev_row;
-          return false;
+          A_base = A_trial;
+          G_ready = false;
         }
+        panel_changed = true;
+        b_base = b_trial;
+        return true;
       };
 
       for (auto& [opt_i, v] : commits) try_commit(opt_i, v);

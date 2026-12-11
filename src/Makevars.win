@@ -3,11 +3,31 @@ CXX_STD = CXX17
 override CXXFLAGS   = -O3 -Wall
 override CXX17FLAGS = -O3 -Wall
 
+# The package's compiled code (the blocked kernels and every Armadillo matrix
+# operation) uses the static OpenBLAS that Rtools ships, when Rtools has it.
+# It is linked into the package's own library, before R's BLAS and LAPACK, so
+# the BLAS (and, where OpenBLAS has them, LAPACK) routines bind to it; R itself
+# keeps its own BLAS. OpenBLAS is set to one thread per call when the package
+# loads, since the kernels run cells in parallel with OpenMP. Set the
+# environment variable AUTOSPECTRALRCPP_R_BLAS=1 to use R's BLAS instead.
+OPENBLAS_LIB = $(wildcard $(R_TOOLS_SOFT)/lib/libopenblas.a)
+OPENBLAS_INC = $(firstword $(dir $(wildcard $(R_TOOLS_SOFT)/include/openblas/cblas.h $(R_TOOLS_SOFT)/include/cblas.h)))
+BLAS_DEF =
+BLAS_LINK =
+ifeq ($(AUTOSPECTRALRCPP_R_BLAS),)
+ifneq ($(OPENBLAS_LIB),)
+ifneq ($(OPENBLAS_INC),)
+BLAS_DEF = -DAS_USE_OPENBLAS -I$(OPENBLAS_INC)
+BLAS_LINK = -lopenblas
+endif
+endif
+endif
+
 # Windows Rtools flags. -march=x86-64-v3 targets AVX2 + FMA + BMI1/BMI2,
 # the modern x86-64 baseline (Intel Haswell / AMD Excavator, 2013 or
 # later); this unlocks 256-bit SIMD for the auto-vectorizer, which -O3
 # alone does not enable on the generic x86-64 target.
-PKG_CXXFLAGS = $(SHLIB_OPENMP_CXXFLAGS) -DARMA_NO_DEBUG -march=x86-64-v3
+PKG_CXXFLAGS = $(SHLIB_OPENMP_CXXFLAGS) -DARMA_NO_DEBUG -march=x86-64-v3 $(BLAS_DEF)
 
 # Libraries
-PKG_LIBS = $(LAPACK_LIBS) $(BLAS_LIBS) $(FLIBS) $(SHLIB_OPENMP_CXXFLAGS)
+PKG_LIBS = $(BLAS_LINK) $(LAPACK_LIBS) $(BLAS_LIBS) $(FLIBS) $(SHLIB_OPENMP_CXXFLAGS)
