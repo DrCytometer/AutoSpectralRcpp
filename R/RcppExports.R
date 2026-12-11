@@ -135,6 +135,56 @@ fix_anchored_batch_rcpp <- function(xb, Yb, Tb, Lb, xk, Yk, Tk, start_slope, max
     .Call(`_AutoSpectralRcpp_fix_anchored_batch_rcpp`, xb, Yb, Tb, Lb, xk, Yk, Tk, start_slope, max_coefficient, max_mask_passes, mask_tolerance, min_count, k, max_iter, tol, n_threads)
 }
 
+#' Pair Slopes of One Source With Their Diagnostics (C++)
+#'
+#' @description
+#' Compiled form of AutoSpectral's `.sc.envelope.slopes()` per-target work
+#' for Spectral Correction (`fix.my.unmix()`), with the same results. The
+#' events are read in place: `u`, `tm` and `ntm` are the events x
+#' fluorophores abundances and upper and lower per-event boundaries, and
+#' every event list holds 0-based row numbers chosen by the caller (which
+#' draws the random subsamples, so this draws none).
+#'
+#' For each target channel: the anchored Huber slope (as
+#' `fix_anchored_batch_rcpp()`, from the `bright` and `bulk` events, with a
+#' band when `ntm` is given); with that slope as the current one (0 where
+#' not finite or above `max_coefficient`), an event is negative for the
+#' target when its value less the slope's share of the source is below the
+#' upper boundary; `coverage`, the negative share of the `top` events (1
+#' when there are none); `span`, the source's range over the negative
+#' events among `span_events` (0 when there are none); and per bin `b`
+#' (events `bin_events[ bin_offsets[ b ] .. bin_offsets[ b + 1 ] )`) the
+#' number of negative events, the `compare_q` quantile of all the bin's
+#' values, and the `envelope_q` (and with `want_scale` the `scale_q`)
+#' quantile of the negative ones, `NA` under `min_bin_negative`.
+#' Quantiles are `stats::quantile( type = 7 )`.
+#'
+#' @param u,tm Numeric matrices, events x fluorophores.
+#' @param ntm Numeric matrix of the same shape or `NULL`.
+#' @param src int, the source's column (0-based).
+#' @param chans Integer vector, the target columns (0-based).
+#' @param bright,bulk Integer vectors, rows of the clearly positive and the
+#'   bulk events used for the anchored slopes (empty: slopes `NA`).
+#' @param start_slope Numeric vector (targets), warm starts.
+#' @param max_coefficient,max_mask_passes,mask_tolerance,min_count,k,max_iter,tol
+#'   As in `fix_anchored_batch_rcpp()`.
+#' @param top Integer vector, rows of the brightest third of the source.
+#' @param bin_events,bin_offsets Integer vectors, the bins' rows and where
+#'   each bin starts (length bins + 1).
+#' @param compare_q,envelope_q,scale_q Quantiles.
+#' @param want_scale bool, compute the `scale_q` quantile.
+#' @param min_bin_negative int, fewest negative events for a bin quantile.
+#' @param span_events Integer vector, rows over which `span` is read.
+#' @param n_threads int, OpenMP threads across targets.
+#'
+#' @return A list: `slope`, `n`, `se`, `coverage`, `span` (per target) and
+#'   `neg_n`, `med`, `env`, `scale` (bins x targets).
+#'
+#' @export
+fix_envelope_source_rcpp <- function(u, tm, ntm, src, chans, bright, bulk, start_slope, max_coefficient, max_mask_passes, mask_tolerance, min_count, k, max_iter, tol, top, bin_events, bin_offsets, compare_q, envelope_q, scale_q, want_scale, min_bin_negative, span_events, n_threads = 1L) {
+    .Call(`_AutoSpectralRcpp_fix_envelope_source_rcpp`, u, tm, ntm, src, chans, bright, bulk, start_slope, max_coefficient, max_mask_passes, mask_tolerance, min_count, k, max_iter, tol, top, bin_events, bin_offsets, compare_q, envelope_q, scale_q, want_scale, min_bin_negative, span_events, n_threads)
+}
+
 #' Batched Truncated Spillover Slope, One Source Against Every Target (C++)
 #'
 #' @description
@@ -251,6 +301,32 @@ fix_envelope_truncated_batch_rcpp <- function(x, Y, Threshold_target, threshold_
 #' @export
 fix_huber_slope_rcpp <- function(x, y, k = 1.345, max_iter = 100L, tol = 1e-4, start = NULL) {
     .Call(`_AutoSpectralRcpp_fix_huber_slope_rcpp`, x, y, k, max_iter, tol, start)
+}
+
+#' Lasso Path by Coordinate Descent on the Gram Matrix (C++)
+#'
+#' @description
+#' Compiled form of AutoSpectral's `.lasso.cd.path()`, with the same
+#' numbers: for each `lambda` in turn, warm-started from the previous one,
+#' each coefficient is set to the soft-threshold of its partial gradient,
+#' `beta_k = S( grad_k + d_k beta_k, lambda ) / d_k`, and the gradient is
+#' updated by the Gram column, until no coefficient moves by `tol` in a
+#' sweep or `max_iter` sweeps have run.
+#'
+#' @param G Numeric matrix, the Gram matrix of the standardised predictors
+#'   divided by the event count.
+#' @param grad0 Numeric vector, the predictors' cross-product with the
+#'   centred response, divided by the event count.
+#' @param d Numeric vector, the diagonal used in the update (no zeros).
+#' @param lambdas Numeric vector, the path, largest first.
+#' @param tol double, largest coefficient change that ends a lambda.
+#' @param max_iter int, most sweeps per lambda.
+#'
+#' @return Numeric matrix, predictors x lambdas.
+#'
+#' @export
+fix_lasso_path_rcpp <- function(G, grad0, d, lambdas, tol = 1e-7, max_iter = 1000L) {
+    .Call(`_AutoSpectralRcpp_fix_lasso_path_rcpp`, G, grad0, d, lambdas, tol, max_iter)
 }
 
 knn_fast_cpp <- function(data, query, k, n_threads = 1L) {
@@ -375,7 +451,7 @@ blas_single_thread_cpp <- function() {
     invisible(.Call(`_AutoSpectralRcpp_blas_single_thread_cpp`))
 }
 
-unmix_per_cell_af_cpp <- function(raw_data, spectra, af_spectra, unmixing_matrix, v_library, r_library, r_dots, k_denom, fluor_weights, c_fluor, positivity, null_var, spread, mean_row, posterior, sigma0_sq, noise_g, noise_c, prior, log_ssc, n_threads = 1L, return_variance = FALSE) {
-    .Call(`_AutoSpectralRcpp_unmix_per_cell_af_cpp`, raw_data, spectra, af_spectra, unmixing_matrix, v_library, r_library, r_dots, k_denom, fluor_weights, c_fluor, positivity, null_var, spread, mean_row, posterior, sigma0_sq, noise_g, noise_c, prior, log_ssc, n_threads, return_variance)
+unmix_per_cell_af_cpp <- function(raw_data, spectra, af_spectra, unmixing_matrix, v_library, r_library, r_dots, k_denom, fluor_weights, c_fluor, positivity, null_var, spread, mean_rows, posterior, sigma0_sq, noise_g, noise_c, prior, log_ssc, n_threads = 1L, return_variance = FALSE) {
+    .Call(`_AutoSpectralRcpp_unmix_per_cell_af_cpp`, raw_data, spectra, af_spectra, unmixing_matrix, v_library, r_library, r_dots, k_denom, fluor_weights, c_fluor, positivity, null_var, spread, mean_rows, posterior, sigma0_sq, noise_g, noise_c, prior, log_ssc, n_threads, return_variance)
 }
 

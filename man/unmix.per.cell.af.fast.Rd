@@ -21,8 +21,9 @@ unmix.per.cell.af.fast(
 AutoSpectral: \code{spectra} (fluorophores x detectors), \code{af} (variants x
 detectors), \code{U} (OLS unmixing matrix), \code{v} (fluorophores x variants),
 \code{r} (detectors x variants), \code{r.dots}, \code{k.denom}, \code{w}, \code{c.fluor}, and
-\code{envelope} (\code{NULL}, or a list with \code{null.var} (3 x fluorophores),
-\code{spread} (fluorophores x fluorophores or \code{NULL}) and \code{mean.row}).}
+\code{envelope} (\code{NULL}, or a list with \code{null.var} (3 rows per AF profile x
+fluorophores), \code{spread} (fluorophores x fluorophores or \code{NULL}) and
+\code{mean.row} (the library row of each profile's mean AF spectrum)).}
 
 \item{posterior}{Optional list for the noise-aware abundance: \code{prior}
 (with \code{intercept}, \code{slope}, \code{tau2}, \code{delta}, \code{tau2.broad}, \code{pi.broad},
@@ -37,8 +38,9 @@ prior's median for every event.}
 \item{return.variance}{Logical, with the positivity score (an envelope in
 \code{af.library}) also return \code{null.var}: per event and fluorophore, the
 variance of the negative at the mean AF (the envelope at the mean-row AF
-abundance plus the spread at the mean-row position), which M2pg uses for
-its positivity ridge. Default \code{FALSE}.}
+abundance plus the spread at the mean-row position; with several
+profiles, the first profile's), which M2pg uses for its positivity
+ridge. Default \code{FALSE}.}
 }
 \value{
 A list: \code{fluorophores} (events x fluorophores), \code{af} and

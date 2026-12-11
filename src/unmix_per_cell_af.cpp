@@ -33,7 +33,10 @@ using namespace arma;
 //   Positivity-weighted (envelope): log(e_fluor + 1e-12) + log(e_res + 1e-12)
 //   where every fluorophore's weight w_f is multiplied by (1 - p_f),
 //   p_f = erf(max(x_f, 0) / sqrt(2 var_f)), x = u - k_m v_m (mean AF row m
-//   removed), var_f = c0 + c1 k_m + c2 k_m^2 + sum_a SS[a, f] max(x_a, 0);
+//   removed), var_f = c0 + c1 k_m + c2 k_m^2 + sum_a SS[a, f] max(x_a, 0).
+//   A library of several AF profiles has one mean row per profile; each
+//   event is judged at the mean row with the smallest e_res (first wins),
+//   with that profile's c0, c1, c2 (null_var holds three rows per profile);
 //   the first variant within 1e-9 of the minimum wins (compared as the
 //   product (e_fluor + 1e-12)(e_res + 1e-12) against the minimum times
 //   exp(1e-9), the same order without the logs).
@@ -49,7 +52,8 @@ using namespace arma;
 // the unweighted OLS unmix), so resid . r_j equals y . r_j and is not computed
 // again. With return_variance (positivity score only), the variance var_f of
 // every event is returned too: the variance of the negative at the mean AF,
-// which M2pg uses for its positivity ridge.
+// which M2pg uses for its positivity ridge; with several profiles, at the
+// first profile's mean row with its c0, c1, c2, as M2pg's prior takes it.
 
 namespace {
 
@@ -93,7 +97,7 @@ Rcpp::List unmix_per_cell_af_cpp(const arma::mat& raw_data,
                                  bool positivity,
                                  const arma::mat& null_var,
                                  const arma::mat& spread,
-                                 int mean_row,
+                                 const Rcpp::IntegerVector& mean_rows,
                                  bool posterior,
                                  const arma::vec& sigma0_sq,
                                  const arma::vec& noise_g,
@@ -118,12 +122,18 @@ Rcpp::List unmix_per_cell_af_cpp(const arma::mat& raw_data,
 
   const bool has_spread = positivity && spread.n_rows == (uword)n_fluors &&
                           spread.n_cols == (uword)n_fluors;
-  const int m = mean_row - 1;
+  const int n_means = positivity ? (int)mean_rows.size() : 0;
+  std::vector<int> means(n_means);
   if (positivity) {
-    if (null_var.n_rows != 3 || null_var.n_cols != (uword)n_fluors)
-      Rcpp::stop("unmix_per_cell_af_cpp: null_var must be 3 x fluorophores.");
-    if (m < 0 || m >= n_af)
-      Rcpp::stop("unmix_per_cell_af_cpp: mean_row is outside the AF library.");
+    if (n_means < 1)
+      Rcpp::stop("unmix_per_cell_af_cpp: mean_rows is empty.");
+    if (null_var.n_rows != (uword)(3 * n_means) || null_var.n_cols != (uword)n_fluors)
+      Rcpp::stop("unmix_per_cell_af_cpp: null_var must be 3 rows per mean row x fluorophores.");
+    for (int i = 0; i < n_means; ++i) {
+      means[i] = mean_rows[i] - 1;
+      if (means[i] < 0 || means[i] >= n_af)
+        Rcpp::stop("unmix_per_cell_af_cpp: mean_rows is outside the AF library.");
+    }
   }
 
   // Prior: intercept, slope, tau2, delta, tau2 broad, pi broad, choice
@@ -168,6 +178,7 @@ Rcpp::List unmix_per_cell_af_cpp(const arma::mat& raw_data,
   // operand; S_t (channels x fluors) the row-major fluors x channels one.
 
   const bool out_var = return_variance && positivity;
+  const bool var_apart = out_var && n_means > 1;
   mat fluor_out(n_cells, n_fluors);
   vec af_out(n_cells);
   mat var_out(out_var ? n_cells : 0, out_var ? n_fluors : 0);
@@ -191,7 +202,8 @@ Rcpp::List unmix_per_cell_af_cpp(const arma::mat& raw_data,
   std::vector<double> U((size_t)kBlock * nf), UP((size_t)kBlock * nf), FIT((size_t)kBlock * nc),
       NUM((size_t)kBlock * n_af), VAR((size_t)kBlock * nf), XP((size_t)kBlock * nf),
       WT((size_t)kBlock * nf), WU((size_t)kBlock * nf), CF((size_t)kBlock * n_af),
-      CV((size_t)kBlock * n_af), base_res(kBlock), base_fl(kBlock), YB((size_t)kBlock * nc);
+      CV((size_t)kBlock * n_af), base_res(kBlock), base_fl(kBlock), YB((size_t)kBlock * nc),
+      VAR0(var_apart ? (size_t)kBlock * nf : 0), XP0(var_apart ? (size_t)kBlock * nf : 0);
   vec kk(n_af), score(n_af);
 
 #pragma omp for schedule(dynamic, 1)
@@ -220,17 +232,42 @@ Rcpp::List unmix_per_cell_af_cpp(const arma::mat& raw_data,
     }
 
     if (positivity) {
-      const double* v_m = v_library.colptr(m);
       for (int r = 0; r < bn; ++r) {
-        const double k_m = std::max(NUM[(size_t)r * n_af + m] / k_denom[m], 0.0);
+        const double* num = &NUM[(size_t)r * n_af];
+        int pick = 0;
+        if (n_means > 1) {
+          const double br = base_res[r];
+          double lowest = std::numeric_limits<double>::infinity();
+          for (int i = 0; i < n_means; ++i) {
+            const int j = means[i];
+            const double k = std::max(num[j] / k_denom[j], 0.0);
+            const double e = std::max(-2.0 * k * num[j] + k * k * r_dots[j] + br, 0.0) / br;
+            if (e < lowest) { lowest = e; pick = i; }
+          }
+        }
+        const int m = means[pick];
+        const double* v_m = v_library.colptr(m);
+        const double k_m = std::max(num[m] / k_denom[m], 0.0);
         const double* u = &U[(size_t)r * nf];
         for (int f = 0; f < nf; ++f) {
           const double x = u[f] - k_m * v_m[f];
           XP[(size_t)r * nf + f] = x > 0.0 ? x : 0.0;
-          VAR[(size_t)r * nf + f] = null_var(0, f) + k_m * (null_var(1, f) + k_m * null_var(2, f));
+          VAR[(size_t)r * nf + f] = null_var(3 * pick, f) +
+            k_m * (null_var(3 * pick + 1, f) + k_m * null_var(3 * pick + 2, f));
+        }
+        if (var_apart) {
+          const int m0 = means[0];
+          const double* v_0 = v_library.colptr(m0);
+          const double k_0 = std::max(num[m0] / k_denom[m0], 0.0);
+          for (int f = 0; f < nf; ++f) {
+            const double x = u[f] - k_0 * v_0[f];
+            XP0[(size_t)r * nf + f] = x > 0.0 ? x : 0.0;
+            VAR0[(size_t)r * nf + f] = null_var(0, f) + k_0 * (null_var(1, f) + k_0 * null_var(2, f));
+          }
         }
       }
       if (has_spread) as_gemm_rm(bn, nf, nf, XP.data(), nf, SP_rm.memptr(), nf, VAR.data(), nf, 1.0);
+      if (var_apart && has_spread) as_gemm_rm(bn, nf, nf, XP0.data(), nf, SP_rm.memptr(), nf, VAR0.data(), nf, 1.0);
       for (int r = 0; r < bn; ++r) {
         const double* u = &U[(size_t)r * nf];
         double s = 1e-6;
@@ -246,8 +283,9 @@ Rcpp::List unmix_per_cell_af_cpp(const arma::mat& raw_data,
       as_gemm_rm(bn, n_af, nf, WU.data(), nf, V_rm.memptr(), n_af, CF.data(), n_af, 0.0);
       as_gemm_rm(bn, n_af, nf, WT.data(), nf, Vsq_rm.memptr(), n_af, CV.data(), n_af, 0.0);
       if (out_var) {
+        const std::vector<double>& src = var_apart ? VAR0 : VAR;
         for (int r = 0; r < bn; ++r)
-          for (int f = 0; f < nf; ++f) vo_ptr[(size_t)f * n_cells + i0 + r] = VAR[(size_t)r * nf + f];
+          for (int f = 0; f < nf; ++f) vo_ptr[(size_t)f * n_cells + i0 + r] = src[(size_t)r * nf + f];
       }
     } else {
       for (int r = 0; r < bn; ++r) {
