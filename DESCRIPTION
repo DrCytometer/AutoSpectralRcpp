@@ -25,6 +25,10 @@ LinkingTo:
 Imports:
     AutoSpectral (>= 2.0.0),
     Rcpp
+Suggests:
+    FNN,
+    testthat (>= 3.0.0)
 Remotes:
     DrCytometer/AutoSpectral
 Config/roxygen2/version: 8.1.1
+Config/testthat/edition: 3
