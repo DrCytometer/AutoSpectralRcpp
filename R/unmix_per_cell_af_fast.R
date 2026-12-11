@@ -29,8 +29,9 @@
 #'   AutoSpectral: `spectra` (fluorophores x detectors), `af` (variants x
 #'   detectors), `U` (OLS unmixing matrix), `v` (fluorophores x variants),
 #'   `r` (detectors x variants), `r.dots`, `k.denom`, `w`, `c.fluor`, and
-#'   `envelope` (`NULL`, or a list with `null.var` (3 x fluorophores),
-#'   `spread` (fluorophores x fluorophores or `NULL`) and `mean.row`).
+#'   `envelope` (`NULL`, or a list with `null.var` (3 rows per AF profile x
+#'   fluorophores), `spread` (fluorophores x fluorophores or `NULL`) and
+#'   `mean.row` (the library row of each profile's mean AF spectrum)).
 #' @param posterior Optional list for the noise-aware abundance: `prior`
 #'   (with `intercept`, `slope`, `tau2`, `delta`, `tau2.broad`, `pi.broad`,
 #'   `choice.shrinkage`, `k.typical`, `log.ssc.median`), and per detector
@@ -41,8 +42,9 @@
 #' @param return.variance Logical, with the positivity score (an envelope in
 #'   `af.library`) also return `null.var`: per event and fluorophore, the
 #'   variance of the negative at the mean AF (the envelope at the mean-row AF
-#'   abundance plus the spread at the mean-row position), which M2pg uses for
-#'   its positivity ridge. Default `FALSE`.
+#'   abundance plus the spread at the mean-row position; with several
+#'   profiles, the first profile's), which M2pg uses for its positivity
+#'   ridge. Default `FALSE`.
 #'
 #' @return A list: `fluorophores` (events x fluorophores), `af` and
 #'   `af.index` (1-based row of the AF profile), and `null.var` (events x
@@ -61,7 +63,7 @@ unmix.per.cell.af.fast <- function( raw.data, af.library, posterior = NULL, log.
   null.var <- if ( positivity ) unname( as.matrix( env$null.var ) ) else matrix( 0, 0, 0 )
   spread <- if ( positivity && !is.null( env$spread ) ) unname( as.matrix( env$spread ) ) else
     matrix( 0, 0, 0 )
-  mean.row <- if ( positivity ) as.integer( env$mean.row ) else 1L
+  mean.row <- if ( positivity ) as.integer( env$mean.row ) else integer( 0 )
 
   use.posterior <- !is.null( posterior )
   if ( use.posterior ) {

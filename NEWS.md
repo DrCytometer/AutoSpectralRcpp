@@ -2,6 +2,20 @@
 
 ## New features
 
+- `unmix.per.cell.af.fast()` / `unmix_per_cell_af_cpp()`: an AF library of
+several profiles, as AutoSpectral and Honeychrome combine them: one mean row
+per profile (`mean_rows`) and three rows of the variance of the negative per
+profile; each cell is judged at the mean row with the smallest residual, and
+the variance returned for M2pg is the first profile's. With one profile the
+results are unchanged.
+- `fix_envelope_source_rcpp()`: the per-target work of AutoSpectral's
+Spectral Correction pair slopes for one source (anchored Huber slopes,
+coverage, span and the binned quantiles), reading the events in place, with
+the same numbers as the R code. `fix_anchored_batch_rcpp()` shares its
+per-target code (unchanged results).
+- `fix_lasso_path_rcpp()`: the coordinate-descent lasso path of Spectral
+Correction's joint lasso cross-check and of `correct.spectra.glasso()`, with
+the same numbers as the R code.
 - Joint pipeline (`unmix.autospectral.rcpp( pipeline = "joint" )`), same
 results to rounding:
   - a candidate variant swap is solved from the cell's inverse normal matrix
