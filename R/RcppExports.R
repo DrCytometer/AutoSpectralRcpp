@@ -268,6 +268,91 @@ fix_envelope_truncated_batch_rcpp <- function(x, Y, Threshold_target, threshold_
     .Call(`_AutoSpectralRcpp_fix_envelope_truncated_batch_rcpp`, x, Y, Threshold_target, threshold_source, start_slope, seed, max_coefficient, max_mask_passes, mask_tolerance, min_events, max_truncated_events, k, max_iter, tol, n_threads)
 }
 
+#' Lasso Path Solved to a Duality Gap (C++)
+#'
+#' @description
+#' Compiled form of AutoSpectral's `.sc.lasso.cd()`, with the same numbers:
+#' the lasso path on the Gram matrix of standardised sources by cyclic
+#' coordinate descent, warm-started down the penalties. Each penalty is
+#' solved until a sweep changes no coefficient by more than `tol` of the
+#' largest and the duality gap is under `tol` times `y_norm2`, which is
+#' the objective and stopping rule of scikit-learn's `lasso_path`.
+#'
+#' @param gram Numeric matrix, the Gram matrix `Z'Z` of the centred,
+#'   standardised sources.
+#' @param xy Numeric vector, `Z'y` with `y` centred.
+#' @param alphas Numeric vector, the penalties times the event count,
+#'   largest first.
+#' @param y_norm2 double, the centred target's sum of squares.
+#' @param tol double, the duality gap each penalty is solved to, as a share
+#'   of `y_norm2`.
+#' @param max_iter int, most sweeps per penalty.
+#'
+#' @return Numeric matrix, sources x penalties.
+#'
+#' @export
+fix_lasso_gap_path_rcpp <- function(gram, xy, alphas, y_norm2, tol = 1e-12, max_iter = 10000L) {
+    .Call(`_AutoSpectralRcpp_fix_lasso_gap_path_rcpp`, gram, xy, alphas, y_norm2, tol, max_iter)
+}
+
+#' Joint Lasso of Every Target for Spectral Correction (C++)
+#'
+#' @description
+#' Compiled form of AutoSpectral's `.sc.glasso.matrix()` for the events'
+#' fixed random order (`stable.draws`) with the share of the fits
+#' (`glasso.share`): each target's negative events regressed on every other
+#' fluorophore by the lasso, the penalty chosen on two held-out halves, the
+#' selection refitted by least squares, and negativity re-decided with the
+#' fitted row removed, for up to `max_passes` passes.
+#'
+#' The events are read in place, and every fit of a target is made from one
+#' pass over its subsample: the sums and cross-products of the fluorophores
+#' over the events of even and of odd index give the path on all events,
+#' the path on each half and each half's error on the other half's path.
+#' With the path solved tightly (`cd_tol` of 1e-10 or less) the numbers are
+#' R's to about 1e-13: the refits here solve the normal equations. Targets
+#' are independent and are split across `n_threads` OpenMP threads, with
+#' the same result for any `n_threads`.
+#'
+#' @param u Numeric matrix, events x fluorophores, the compensated
+#'   abundances.
+#' @param tm Numeric matrix, events x fluorophores, each event's upper
+#'   negativity boundary per fluorophore.
+#' @param lifted Numeric matrix, events x fluorophores, the amount removed
+#'   from each target before the first negativity decision, or NULL.
+#' @param priority Numeric vector, one number in 0 to 1 per event: the
+#'   events' fixed random order.
+#' @param min_negative int, fewest negative events a target is fitted on.
+#' @param max_events int, size of the subsample.
+#' @param max_passes int, most passes per target.
+#' @param mask_tolerance double, share of the negative events that may
+#'   change sides for the target to be settled.
+#' @param n_lambda int, penalties on the path.
+#' @param lambda_min_ratio double, smallest penalty as a share of the
+#'   largest.
+#' @param margin_frac double, share of the best held-out error reduction
+#'   given up for a sparser fit.
+#' @param refit bool, refit the selection by least squares.
+#' @param tolerance,max_coefficient double, coefficients smaller than the
+#'   first or larger than the second are set to zero.
+#' @param cd_tol double, the duality gap the path is solved to (see
+#'   `fix_lasso_gap_path_rcpp()`).
+#' @param cd_max_iter int, most sweeps per penalty.
+#' @param key_base,order_turn double, the turn of the fixed order for
+#'   target `t` (0-based) is `( key_base + t ) * order_turn`.
+#' @param n_threads int, OpenMP threads.
+#'
+#' @return A list: `beta`, `share` and `span` (source x target): the
+#'   coefficients after the size limits, the share of the fits that keep
+#'   each, and each kept source's range over the target's negative events;
+#'   and `status`, per target 0 when fitted, 1 with too few negative events
+#'   (its column is zero) and 2 when the caller must fit the target.
+#'
+#' @export
+fix_glasso_targets_rcpp <- function(u, tm, lifted, priority, min_negative, max_events, max_passes, mask_tolerance, n_lambda, lambda_min_ratio, margin_frac, refit, tolerance, max_coefficient, cd_tol, cd_max_iter, key_base, order_turn, n_threads = 1L) {
+    .Call(`_AutoSpectralRcpp_fix_glasso_targets_rcpp`, u, tm, lifted, priority, min_negative, max_events, max_passes, mask_tolerance, n_lambda, lambda_min_ratio, margin_frac, refit, tolerance, max_coefficient, cd_tol, cd_max_iter, key_base, order_turn, n_threads)
+}
+
 #' Huber-Weighted IRLS Slope (C++)
 #'
 #' @description
@@ -327,6 +412,57 @@ fix_huber_slope_rcpp <- function(x, y, k = 1.345, max_iter = 100L, tol = 1e-4, s
 #' @export
 fix_lasso_path_rcpp <- function(G, grad0, d, lambdas, tol = 1e-7, max_iter = 1000L) {
     .Call(`_AutoSpectralRcpp_fix_lasso_path_rcpp`, G, grad0, d, lambdas, tol, max_iter)
+}
+
+#' Proportion Check and Hypernegative Weight of Candidate Coefficients (C++)
+#'
+#' @description
+#' Compiled form of the checks AutoSpectral's Spectral Correction makes on
+#' every candidate coefficient of phase one (`hypernegative.rule` "weight",
+#' `hypernegative.scope` "pair"), with the same numbers. Each pair (a source
+#' fluorophore into a target channel) is read on the source's clearly
+#' positive events in place: the share of them within `line_band` noise SDs
+#' of the coefficient's line (proportion check), and the tail weight, which
+#' compares the share of them more than `k` noise SDs below zero once the
+#' coefficient is taken out with the share before. Where the whole
+#' coefficient loses weight, the largest part of it that keeps the whole
+#' weight is found by bisection. An event's noise SD in the channel is
+#' `sqrt( floor_var + line * x + square * x^2 )` at source brightness `x`.
+#' Pairs are independent and are split across `n_threads` OpenMP threads,
+#' with the same result for any `n_threads`.
+#'
+#' @param u Numeric matrix, events x fluorophores, the compensated
+#'   abundances.
+#' @param t_clear Numeric matrix, events x fluorophores, each event's
+#'   clearly-positive boundary per fluorophore.
+#' @param dominant Integer vector, the winning fluorophore per event
+#'   (1-based, 0 for none), or NULL to judge every clearly positive event.
+#' @param src,ch Integer vectors (0-based), the source and target of each
+#'   pair.
+#' @param marker Numeric vector, each pair's coefficient.
+#' @param floor_var,line,square Numeric vectors, each pair's noise terms.
+#' @param base_in Numeric vector, each pair's share more than `k` SDs below
+#'   zero before any coefficient is taken out, NA to measure it here.
+#' @param proportion bool, make the proportion check.
+#' @param line_min_slope double, smallest coefficient the proportion check
+#'   reads.
+#' @param line_band double, half-width of the line in noise SDs.
+#' @param min_events int, fewest events a pair is read on.
+#' @param k,low,high,floor_share double, the tail weight's settings
+#'   (`hypernegative.k`, `.low`, `.high`, `.floor`).
+#' @param normal_tail double, `pnorm( -k )`.
+#' @param n_threads int, OpenMP threads.
+#'
+#' @return A list of per-pair vectors: `n` the events read, `on_line` the
+#'   proportion check's share (NaN when not read), `base`, `weight` and
+#'   `after` the tail weight and the share below with the whole coefficient
+#'   taken out, `part` the largest part that keeps the whole weight (1 when
+#'   the whole does) and `after_part` the share below with that part taken
+#'   out (NaN when no part passes). Pairs under `min_events` keep NaN.
+#'
+#' @export
+fix_pair_checks_rcpp <- function(u, t_clear, dominant, src, ch, marker, floor_var, line, square, base_in, proportion, line_min_slope, line_band, min_events, k, low, high, floor_share, normal_tail, n_threads = 1L) {
+    .Call(`_AutoSpectralRcpp_fix_pair_checks_rcpp`, u, t_clear, dominant, src, ch, marker, floor_var, line, square, base_in, proportion, line_min_slope, line_band, min_events, k, low, high, floor_share, normal_tail, n_threads)
 }
 
 knn_fast_cpp <- function(data, query, k, n_threads = 1L) {

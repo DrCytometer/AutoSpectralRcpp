@@ -13,9 +13,20 @@ Spectral Correction pair slopes for one source (anchored Huber slopes,
 coverage, span and the binned quantiles), reading the events in place, with
 the same numbers as the R code. `fix_anchored_batch_rcpp()` shares its
 per-target code (unchanged results).
-- `fix_lasso_path_rcpp()`: the coordinate-descent lasso path of Spectral
-Correction's joint lasso cross-check and of `correct.spectra.glasso()`, with
-the same numbers as the R code.
+- `fix_lasso_path_rcpp()`: the coordinate-descent lasso path of
+`correct.spectra.glasso()`, with the same numbers as the R code.
+- `fix_lasso_gap_path_rcpp()`: the lasso path of Spectral Correction's joint
+lasso cross-check, solved to a duality gap (scikit-learn's objective and
+stopping rule), with the same numbers as the R code.
+- `fix_glasso_targets_rcpp()`: Spectral Correction's joint lasso for every
+target in one call, for the events' fixed random order with the share of the
+fits: every fit of a target is made from one pass over its subsample (sums
+and cross-products of the two halves). The same numbers as the R code to
+about 1e-13 with the path solved tightly, and Honeychrome's kernel's to the
+last digit.
+- `fix_pair_checks_rcpp()`: the proportion check and hypernegative weight of
+every candidate coefficient of Spectral Correction's phase one, reading the
+events in place, with the same numbers as the R code.
 - Joint pipeline (`unmix.autospectral.rcpp( pipeline = "joint" )`), same
 results to rounding:
   - a candidate variant swap is solved from the cell's inverse normal matrix
