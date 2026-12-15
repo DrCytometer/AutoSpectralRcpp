@@ -1,4 +1,4 @@
-# AutoSpectralRcpp 2.0.0 (in development)
+# AutoSpectralRcpp 2.0.0
 
 ## New features
 
